@@ -941,6 +941,35 @@ private:
                     uint32_t qpDepth = 0U;
                     comm_.LoadQpState(proxyRank, qpHead, qpTail, qpDepth);
                     LAYERED_LOG("[ln] sq dst=%u head=%u tail=%u depth=%u\n", proxyRank, qpHead, qpTail, qpDepth);
+                    // PostRdmaSend 内部还会写 WQE(qp->bufAddr)、敲 DB(qp->dbAddr) 并读
+                    // memDetail 表取 rkey/lkey；这些指针任一非法都会在向量核上触发
+                    // 507035，所以先把它们原样打出来（不 deref）。
+                    uint64_t qpBuf = 0U;
+                    uint64_t qpDb = 0U;
+                    uint32_t qpWqeSize = 0U;
+                    uint32_t qpWqn = 0U;
+                    uint32_t qpSl = 0U;
+                    comm_.LoadQpRing(proxyRank, qpBuf, qpWqeSize, qpWqn, qpDb, qpSl);
+                    uint32_t aiRankNum = 0U;
+                    uint32_t aiCurRank = 0U;
+                    comm_.LoadInfoRank(aiRankNum, aiCurRank);
+                    LAYERED_LOG("[ln] qpr dst=%u buf=%x wqesz=%u wqn=%u db=%x sl=%u n=%u cur=%u\n", proxyRank,
+                                static_cast<uint32_t>(qpBuf), qpWqeSize, qpWqn, static_cast<uint32_t>(qpDb), qpSl,
+                                aiRankNum, aiCurRank);
+                    uint64_t memTable = 0U;
+                    uint64_t memDetail = 0U;
+                    uint32_t memStride = 0U;
+                    uint32_t memMax = 0U;
+                    comm_.LoadMemDesc(proxyRank, memTable, memStride, memMax, memDetail);
+                    LAYERED_LOG("[ln] mem dst=%u tbl=%x strd=%u max=%u det=%x\n", proxyRank,
+                                static_cast<uint32_t>(memTable), memStride, memMax,
+                                static_cast<uint32_t>(memDetail));
+                    if (memDetail != 0U) {
+                        uint32_t remoteKey = 0U;
+                        uint32_t localKey = 0U;
+                        comm_.LoadMemKeys(proxyRank, remoteKey, localKey);
+                        LAYERED_LOG("[ln] key dst=%u r=%u l=%u\n", proxyRank, remoteKey, localKey);
+                    }
                 }
 #endif
                 if (!comm_.PostRdmaSend(payload, dst, proxyRank, layout_.controlStride, *doorbell_, *head_)) {
@@ -1452,11 +1481,13 @@ extern "C" __global__ __aicore__ void notify_dispatch_normal_layered(GM_ADDR roc
         pipe.InitBuffer(hcommUb, kHcommUbBytes);
 #endif
         TBuf rdmaUb;
-        pipe.InitBuffer(rdmaUb, 32U);
+        pipe.InitBuffer(rdmaUb, 64U);
         TBuf sharedWorkUb;
         pipe.InitBuffer(sharedWorkUb, kSharedWorkUbBytes);
         auto doorbell = rdmaUb.GetWithOffset<uint64_t>(1U, 0U);
-        auto head = rdmaUb.GetWithOffset<uint32_t>(1U, 16U);
+        // DataCopyPad 读出侧（UB->GM）要求 32B 对齐，head 不能和 doorbell 挤在同一个
+        // 32B 块里（原来的偏移 16 会让 doorbell/head 的搬运指令访问未对齐的 UB 地址）。
+        auto head = rdmaUb.GetWithOffset<uint32_t>(1U, 32U);
         // Reduction owns both halves; prefix construction reuses the second half
         // after reduction, with the first half as its copy-in scratch space.
         auto initTensor = sharedWorkUb.GetWithOffset<int32_t>(kInitTileElements, 0U);

@@ -307,6 +307,99 @@ public:
 #endif
     }
 
+    // Debug helper: the remaining QP fields PostRdmaSend touches after the
+    // flow-control words. bufAddr is the WQE ring this core writes and dbAddr is
+    // the doorbell page, so either one being garbage traps the vector core
+    // before any log line gets a chance to run.
+    __aicore__ inline void LoadQpRing(uint32_t dstRank, uint64_t &bufAddr, uint32_t &wqeSize, uint32_t &wqn,
+                                      uint64_t &dbAddr, uint32_t &sl) const
+    {
+        bufAddr = 0U;
+        wqeSize = 0U;
+        wqn = 0U;
+        dbAddr = 0U;
+        sl = 0U;
+#ifndef __DAV_C310__
+        if (rdmaInfo_ == nullptr) {
+            return;
+        }
+        auto *qp = (__gm__ HcclAiRMAWQ *)(rdmaInfo_->sqPtr +
+                                          static_cast<uint64_t>(dstRank) * rdmaInfo_->qpNum * rdmaInfo_->sizeOfAiRMAWQ);
+        bufAddr = qp->bufAddr;
+        wqeSize = qp->wqeSize;
+        wqn = qp->wqn;
+        dbAddr = qp->dbAddr;
+        sl = qp->sl;
+#else
+        (void)dstRank;
+#endif
+    }
+
+    __aicore__ inline void LoadInfoRank(uint32_t &rankNum, uint32_t &curRank) const
+    {
+        rankNum = 0U;
+        curRank = 0U;
+#ifndef __DAV_C310__
+        if (rdmaInfo_ == nullptr) {
+            return;
+        }
+        rankNum = rdmaInfo_->rankNum;
+        curRank = rdmaInfo_->curRankId;
+#endif
+    }
+
+    // Debug helper: transport memory table entry that supplies rkey/lkey.
+    // Split from LoadMemKeys so a bogus memDetailPtr still reaches the log
+    // before the key dereference faults.
+    __aicore__ inline void LoadMemDesc(uint32_t dstRank, uint64_t &table, uint32_t &stride, uint32_t &maxNum,
+                                       uint64_t &detail) const
+    {
+        table = 0U;
+        stride = 0U;
+        maxNum = 0U;
+        detail = 0U;
+#ifndef __DAV_C310__
+        if (rdmaInfo_ == nullptr) {
+            return;
+        }
+        table = rdmaInfo_->memPtr;
+        stride = rdmaInfo_->sizeOfAiRMAMem;
+        if (table == 0U || stride == 0U) {
+            return;
+        }
+        auto *mem = (__gm__ HcclAiRMAMemInfo *)(table + static_cast<uint64_t>(dstRank) * stride);
+        maxNum = mem->memMaxNum;
+        detail = mem->memDetailPtr;
+#else
+        (void)dstRank;
+#endif
+    }
+
+    __aicore__ inline void LoadMemKeys(uint32_t dstRank, uint32_t &remoteKey, uint32_t &localKey) const
+    {
+        remoteKey = 0U;
+        localKey = 0U;
+#ifndef __DAV_C310__
+        uint64_t table = 0U;
+        uint64_t detail = 0U;
+        uint32_t stride = 0U;
+        uint32_t maxNum = 0U;
+        LoadMemDesc(dstRank, table, stride, maxNum, detail);
+        if (detail == 0U) {
+            return;
+        }
+        auto *mem = (__gm__ HcclAiRMAMemInfo *)(table + static_cast<uint64_t>(dstRank) * stride);
+        auto *remoteMem =
+            (__gm__ MemDetails1 *)(detail + mem->sizeOfMemDetails * static_cast<uint32_t>(HcclAiRMAMemType::REMOTE_INPUT));
+        auto *localMem =
+            (__gm__ MemDetails1 *)(detail + mem->sizeOfMemDetails * static_cast<uint32_t>(HcclAiRMAMemType::LOCAL_OUTPUT));
+        remoteKey = remoteMem->key;
+        localKey = localMem->key;
+#else
+        (void)dstRank;
+#endif
+    }
+
     __aicore__ inline bool Drain(uint32_t dstRank, uint64_t timeoutCycles) const
     {
         if (dstRank == rankId_) return true;
