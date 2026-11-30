@@ -14,12 +14,13 @@ namespace CamMoeLayered {
 
 using namespace AscendC;
 
-// 910_93 uses the same data plane as A5: tiling declares AlltoAll with
-// AIV_ENGINE and aclnn selects the MTE server, so HCCL builds the AIV engine
-// context and publishes the AiRMA QP/SQ/mem-key table in
-// HcclOpResParam::aiRMAInfo. Every non-local send is an RDMA write posted by
-// PostRdmaSend (WQE + doorbell); the peer window address only supplies the
-// remote virtual address written into the WQE, never a local copy target.
+// 910_93 uses the same data plane as A5: tiling declares BatchWrite (opType 18,
+// "BatchWrite=level1:hierarchy" across servers) and aclnn selects the MTE
+// server, so the framework distributes the MC2 resources and publishes the
+// AiRMA QP/SQ/mem-key table in HcclOpResParam::aiRMAInfo. Every non-local send
+// is an RDMA write posted by PostRdmaSend (WQE + doorbell); the peer window
+// address only supplies the remote virtual address written into the WQE, never
+// a local copy target.
 
 template <AscendC::HardEvent event>
 __aicore__ inline void SyncFunc()
@@ -251,7 +252,8 @@ public:
 
     // Debug helper: raw binding of the HCCL context that carries the AiRMA
     // table, read without dereferencing a null context. The context is always
-    // HcclOpResParam on 910_93, even on the AICPU domain. The three fields
+    // HcclOpResParam on 910_93: the framework publishes the MC2 resources for
+    // the BatchWrite tiling, so no kernel-side Init is needed. The three fields
     // separate the failure modes: ctx==0 means GetHcclContext returned nothing
     // for HCCL_GROUP_ID_0, dim==0 or a wrong rank count means the context is not
     // the expected struct, size==0 means the AiRMA section was never built, and

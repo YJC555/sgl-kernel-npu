@@ -32,12 +32,12 @@ extern "C" aclnnStatus aclnnNotifyDispatchNormalLayered(void *workspace, uint64_
 {
     const auto soc = op::GetCurrentPlatformInfo().GetSocVersion();
 #ifdef __DAV_C310__
-    // A5: tiling 声明 AlltoAll + AIV_ENGINE，通信控制面在 AIV 核上，服务端为 MTE。
+    // A5: tiling 声明 BatchWrite（opType 18），服务端为 MTE。
     const NnopbaseHcclServerType serverType = NNOPBASE_HCCL_SERVER_TYPE_MTE;
 #else
-    // A3: tiling 同样声明 AlltoAll + AIV_ENGINE，MC2 域由 AIV 引擎驱动，服务端选
-    // MTE（AIV_ENGINE 不会拉起 AICPU）。kernel 侧从 HcclOpResParam::aiRMAInfo 取
-    // QP/SQ/mem key 表，用 PostRdmaSend 下发 WQE 由网卡做 RDMA write。
+    // A3: tiling 声明 BatchWrite（opType 18），服务端选 MTE（不走 AICPU），资源
+    // 由框架侧完成分布。kernel 侧从 HcclOpResParam::aiRMAInfo 取 QP/SQ/mem key
+    // 表，用 PostRdmaSend 下发 WQE 由网卡做 RDMA write。
     const NnopbaseHcclServerType serverType = NNOPBASE_HCCL_SERVER_TYPE_MTE;
 #endif
     std::fprintf(stderr, "[ln-host] aclnn notify exec soc=%d hook=%d server=%d\n", static_cast<int>(soc),
