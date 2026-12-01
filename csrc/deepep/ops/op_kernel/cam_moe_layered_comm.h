@@ -149,10 +149,24 @@ public:
         auto *tailAddr = (__gm__ uint32_t *)qp->tailAddr;
         // Debug: dump the QP descriptor targets so a faulting AIV (named by its
         // [ln] line) shows exactly which GM addresses PostRdmaSend dereferences.
+        // raddr/rkey come from the AiRMA REMOTE_INPUT mem detail; dva is the
+        // address the WQE actually writes (caller's windowIn). Comparing dva
+        // with raddr tells whether the RDMA target matches the registered window.
         // Guarded to AIV 0..15 to match the stage trace and bound the volume.
         if (GetBlockIdx() < 16U) {
-            printf("[ln] qpa aiv=%u dst=%u head=%x tail=%x buf=%x db=%x\n",
+            auto *dbgRemoteMem = (__gm__ HcclAiRMAMemInfo *)(rdmaInfo_->memPtr +
+                                                             static_cast<uint64_t>(dstRank) * rdmaInfo_->sizeOfAiRMAMem);
+            auto *dbgRemoteKey =
+                (__gm__ MemDetails1 *)(dbgRemoteMem->memDetailPtr +
+                                       dbgRemoteMem->sizeOfMemDetails *
+                                           static_cast<uint32_t>(HcclAiRMAMemType::REMOTE_INPUT));
+            const uint64_t dva = reinterpret_cast<uint64_t>(dst);
+            printf("[ln] qpa aiv=%u dst=%u dva=%x.%x rkey=%u raddr=%x.%x rsz=%x.%x head=%x tail=%x buf=%x db=%x\n",
                    static_cast<uint32_t>(GetBlockIdx()), dstRank,
+                   static_cast<uint32_t>(dva >> 32U), static_cast<uint32_t>(dva),
+                   dbgRemoteKey->key,
+                   static_cast<uint32_t>(dbgRemoteKey->addr >> 32U), static_cast<uint32_t>(dbgRemoteKey->addr),
+                   static_cast<uint32_t>(dbgRemoteKey->size >> 32U), static_cast<uint32_t>(dbgRemoteKey->size),
                    static_cast<uint32_t>(reinterpret_cast<uint64_t>(headAddr)),
                    static_cast<uint32_t>(reinterpret_cast<uint64_t>(tailAddr)),
                    static_cast<uint32_t>(qp->bufAddr), static_cast<uint32_t>(qp->dbAddr));
