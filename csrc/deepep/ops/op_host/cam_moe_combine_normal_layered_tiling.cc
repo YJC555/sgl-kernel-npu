@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string>
 
@@ -63,12 +64,17 @@ bool Shape2D(const gert::StorageShape *shape, int64_t &d0, int64_t &d1)
     return d0 >= 0 && d1 > 0;
 }
 
-void ConfigureMc2(CamMoeCombineNormalLayeredTilingData *data, const std::string &epGroup, const std::string &tpGroup)
+void ConfigureMc2(CamMoeCombineNormalLayeredTilingData *data, const std::string &epGroup, const std::string &tpGroup,
+                  bool crossServer)
 {
-    AscendC::Mc2CcTilingConfig config(epGroup, 8U, "AlltoAll=level0:fullmesh;level1:pairwise");
+    // 与 dispatch 一致: 跨机分层只连同号卡, 扁平 fullmesh/pairwise 会全交叉建链。
+    const char *algConfig = crossServer ? "AlltoAll=level1:hierarchy"
+                                        : "AlltoAll=level0:fullmesh;level1:pairwise";
+    AscendC::Mc2CcTilingConfig config(epGroup, 8U, algConfig);
     config.SetCommEngine(mc2tiling::AIV_ENGINE);
     config.GetTiling(data->normal.mc2InitTiling);
     config.GetTiling(data->normal.mc2CcTiling1);
+    std::fprintf(stderr, "[ln-host] combine-layered mc2 opType=8 alg=%s engine=aiv\n", algConfig);
     config.SetGroupName(tpGroup);
     config.SetOpType(6U);
     config.SetAlgConfig("AllGather=level0:ring");
@@ -231,7 +237,7 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
     auto *tpGroup = attrs == nullptr ? nullptr : attrs->GetAttrPointer<char>(ATTR_TP_GROUP);
     OP_TILING_CHECK(epGroup == nullptr || tpGroup == nullptr, OP_LOGE(node, "communication group missing"),
                     return GRAPH_FAILED);
-    ConfigureMc2(data, std::string(epGroup), std::string(tpGroup));
+    ConfigureMc2(data, std::string(epGroup), std::string(tpGroup), l.serverNum > 1U);
     auto platform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint64_t aiv = platform.GetCoreNumAiv();
     platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, l.totalUbSize);
