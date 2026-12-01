@@ -1387,10 +1387,29 @@ private:
                 const uint32_t mb = info_.memberDescOffset + (packet * info_.k + m) * MemberElements();
                 CopyPlanToUb(mb, *initUb_, sizeof(MemberDesc));
                 const uint32_t expert = static_cast<uint32_t>(initUb_->GetValue(0U));  // 专家id
+                // A member whose expert does not belong to this packet's target
+                // server makes the unsigned subtraction below wrap, so owner
+                // becomes huge and the *base load turns into an arbitrary GM
+                // address (507035). Report the offending slot and skip it
+                // instead of faulting.
+                if (expert < expertBegin || expert - expertBegin >= expertsPerServer_) {
+                    if (m == 0U) {
+                        LAYERED_LOG("[ln] s14 bad aiv=%u pkt=%u expert=%u begin=%u tgt=%u mc=%u\n", aiv, packet,
+                                    expert, expertBegin, target, memberCount);
+                    }
+                    continue;
+                }
                 const uint32_t expertInServer = expert - expertBegin;
                 const uint32_t owner = expertInServer / localExperts_;
                 const uint32_t local = expertInServer % localExperts_;
                 auto *base = (__gm__ int32_t *)(ack + BaseAckOwnerExpertOffset(owner, local, localExperts_));
+                if (target != 0U && m == 0U) {
+                    // Dump the first row base of a cross-server packet: an ack
+                    // lane that never landed (or landed for the wrong lane)
+                    // shows up as an implausible base while row stays small.
+                    LAYERED_LOG("[ln] s14 base aiv=%u pkt=%u expert=%u own=%u lx=%u base=%d row=%d\n", aiv, packet,
+                                expert, owner, local, *base, static_cast<int32_t>(initUb_->GetValue(1U)));
+                }
                 initUb_->SetValue(1U, initUb_->GetValue(1U) + *base);  // 保存该member发送给目标专家的最终行号
                 CopyUbToPlan(mb, *initUb_, sizeof(MemberDesc));
             }
