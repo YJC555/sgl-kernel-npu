@@ -550,6 +550,13 @@ private:
         const uint64_t bytes = DispatchBatchPayloadBytes(packets, members, info_.recordStride);
         const uint64_t ingress = IngressOffset(destinationServer, true);
         if (bytes != 0U) {
+            // The AiRMA WQE sources the staged batch from GM, not from the AIV
+            // cache. Without an explicit flush the NIC can read the previous
+            // invocation's bytes for the member segment while the header (a
+            // separate, earlier write) still looks correct.
+#ifndef __DAV_C310__
+            cacheWriteThrough(batch, bytes);
+#endif
             auto *remote = (__gm__ uint8_t *)comm_.WindowIn(rank) + DispatchPayloadAddress(layout_, ingress);
             if (dbgSend_ < info_.serverNum) {
                 const uint64_t baddr = reinterpret_cast<uint64_t>(batch);
@@ -751,10 +758,33 @@ private:
                       memberSum, memberXor);
                 ++dbgRmem_;
             }
+            // fanout 前后各采样一次 ingress 页的 member 段。两次不同即说明该页
+            // 在被消费期间仍被写入（而不是拷贝偏移算错）。
+            const bool snapshot = (dbgSnap_ < 2U) && (meta.memberMetaOffset != 0U);
+            int32_t snapPre0 = 0;
+            int32_t snapPre1 = 0;
+            int32_t snapPre2 = 0;
+            int32_t snapPre3 = 0;
+            if (snapshot) {
+                LoadPeerBytes(batch + meta.memberMetaOffset, 4U * sizeof(int32_t));
+                auto snapWords = copyUb_->template ReinterpretCast<int32_t>();
+                snapPre0 = snapWords.GetValue(0);
+                snapPre1 = snapWords.GetValue(1);
+                snapPre2 = snapWords.GetValue(2);
+                snapPre3 = snapWords.GetValue(3);
+            }
             StoreWords((__gm__ uint32_t *)(plan_ + p.reverseCount + sourceServer), &meta.packetCount, 1U);
             for (uint32_t owner = 0U; owner < info_.ranksPerServer; ++owner) {
                 FanoutMetadataForOwnerGroup(sourceServer, owner, batch, meta, 0U,
                                             1U);  // 收到跨server的元数据后，给本地每个rank转发
+            }
+            if (snapshot) {
+                LoadPeerBytes(batch + meta.memberMetaOffset, 4U * sizeof(int32_t));
+                auto snapWords = copyUb_->template ReinterpretCast<int32_t>();
+                DXLOG("[ln] dx snap aiv=%u src=%u pre=%d,%d,%d,%d post=%d,%d,%d,%d\n",
+                      static_cast<uint32_t>(GetBlockIdx()), sourceServer, snapPre0, snapPre1, snapPre2, snapPre3,
+                      snapWords.GetValue(0), snapWords.GetValue(1), snapWords.GetValue(2), snapWords.GetValue(3));
+                ++dbgSnap_;
             }
             PublishOwnerPipelineFlag(sourceServer, 0U,
                                      Phase::DISPATCH_METADATA_READY);  // 给本地rank发送DISPATCH_METADATA_READY
@@ -1217,6 +1247,17 @@ private:
         if (memberCount == 0U) {  // 空 packet 直接跳过
             return;
         }
+        // 一个 token 对一个目标 server 最多贡献 k 个 member。超出说明元数据已被
+        // 破坏，继续解析会把 compactRows 写越界（vector core exception）。
+        if (memberCount > info_.k) {
+            if (dbgBad_ < kDebugPacketLines) {
+                DXLOG("[ln] dx badmc aiv=%u src=%u px=%u o=%u mb=%u mc=%u k=%u\n",
+                      static_cast<uint32_t>(GetBlockIdx()), remoteSourceServer, sourceRankInServer, ordinal,
+                      memberBegin, memberCount, info_.k);
+                ++dbgBad_;
+            }
+            return;
+        }
 
         uint32_t compactRows[kMaxTopk];
         const uint32_t localMemberCount =
@@ -1291,6 +1332,10 @@ private:
                     ++dbgBad_;
                 }
                 continue;
+            }
+            // compactRows/routeExperts 的上限都是 kMaxTopk，命中数再多也不能越界写。
+            if (localMemberCount >= kMaxTopk) {
+                break;
             }
             compactRows[localMemberCount] = row;
             ++localMemberCount;
@@ -1373,6 +1418,7 @@ private:
     uint32_t dbgSend_{0};
     uint32_t dbgRmem_{0};
     uint32_t dbgFan_{0};
+    uint32_t dbgSnap_{0};
 };
 }  // namespace
 
