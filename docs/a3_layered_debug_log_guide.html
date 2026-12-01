@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A3 分层 DeepEP 内核诊断日志速查</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --ink: #1d2430;
+    --muted: #5d6b7d;
+    --line: #e3e7ed;
+    --accent: #0f62fe;
+    --accent-soft: #e8f0ff;
+    --warn: #b3541e;
+    --warn-soft: #fff3e8;
+    --ok: #1f7a4d;
+    --ok-soft: #e9f7f0;
+    --code-bg: #f0f3f7;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", -apple-system, "Segoe UI", sans-serif;
+    line-height: 1.7;
+    font-size: 15px;
+  }
+  .wrap { display: flex; max-width: 1420px; margin: 0 auto; }
+  nav {
+    width: 250px;
+    flex: 0 0 250px;
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 28px 18px 40px 24px;
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+  }
+  nav .brand { font-weight: 700; font-size: 15px; margin-bottom: 4px; }
+  nav .sub { color: var(--muted); font-size: 12px; margin-bottom: 18px; }
+  nav a {
+    display: block;
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 13px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border-left: 2px solid transparent;
+  }
+  nav a:hover { color: var(--accent); background: var(--accent-soft); }
+  main { flex: 1; min-width: 0; padding: 34px 44px 90px; }
+  header.hero {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 28px 32px;
+    margin-bottom: 26px;
+  }
+  h1 { font-size: 26px; margin: 0 0 8px; letter-spacing: .2px; }
+  .lead { color: var(--muted); margin: 0; font-size: 14px; }
+  .meta { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag {
+    font-size: 12px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  h2 {
+    font-size: 20px;
+    margin: 40px 0 14px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  h3 { font-size: 15px; margin: 24px 0 8px; color: #2c3a4d; }
+  p { margin: 8px 0; }
+  code {
+    font-family: "JetBrains Mono", Consolas, "Courier New", monospace;
+    font-size: 12.5px;
+    background: var(--code-bg);
+    border-radius: 4px;
+    padding: 1px 5px;
+    color: #223;
+  }
+  pre {
+    background: #10161f;
+    color: #dbe4f0;
+    padding: 14px 16px;
+    border-radius: 10px;
+    overflow-x: auto;
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+  pre code { background: none; color: inherit; padding: 0; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    margin: 12px 0 6px;
+    font-size: 13.5px;
+  }
+  th, td {
+    text-align: left;
+    vertical-align: top;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  th { background: #f1f4f8; font-weight: 600; font-size: 13px; color: #334; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: #fafcff; }
+  td:first-child { white-space: nowrap; }
+  .flds { color: #344; }
+  .note {
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 12px 16px;
+    border-radius: 0 10px 10px 0;
+    margin: 14px 0;
+    font-size: 14px;
+  }
+  .warn {
+    border-left: 3px solid var(--warn);
+    background: var(--warn-soft);
+    padding: 12px 16px;
+    border-radius: 0 10px 10px 0;
+    margin: 14px 0;
+    font-size: 14px;
+  }
+  .ok {
+    border-left: 3px solid var(--ok);
+    background: var(--ok-soft);
+    padding: 12px 16px;
+    border-radius: 0 10px 10px 0;
+    margin: 14px 0;
+    font-size: 14px;
+  }
+  .note b, .warn b, .ok b { font-weight: 700; }
+  .filter {
+    width: 100%;
+    padding: 10px 14px;
+    margin: 10px 0 4px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    font-size: 14px;
+    outline: none;
+    background: var(--panel);
+  }
+  .filter:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .hint { color: var(--muted); font-size: 12px; }
+  ul { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  .kv { color: var(--muted); font-size: 12.5px; }
+  footer { color: var(--muted); font-size: 12.5px; margin-top: 50px; border-top: 1px solid var(--line); padding-top: 16px; }
+  @media (max-width: 980px) {
+    nav { display: none; }
+    main { padding: 20px 16px 60px; }
+    header.hero { padding: 20px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <div class="brand">[ln] 日志速查</div>
+    <div class="sub">a5_layered · 2026-12-01</div>
+    <a href="#collect">0. 采集与总览</a>
+    <a href="#common">1. 通用字段</a>
+    <a href="#dispatch-life">2. dispatch 生命周期</a>
+    <a href="#send">3. 发送侧</a>
+    <a href="#ingress">4. 跨机 ingress 接收</a>
+    <a href="#owner">5. owner 元数据消费</a>
+    <a href="#reverse">6. 反向索引持久化</a>
+    <a href="#notify">7. notify_dispatch</a>
+    <a href="#combine">8. combine</a>
+    <a href="#qpa">9. RDMA 提交 qpa</a>
+    <a href="#const">附录 A. 布局常量</a>
+    <a href="#flow">附录 B. 507035 判读流程</a>
+  </nav>
+  <main>
+    <header class="hero">
+      <h1>A3 分层 DeepEP 内核诊断日志速查</h1>
+      <p class="lead">逐行说明 dispatch / notify / combine 三个内核当前所有 <code>[ln]</code> 打点的字段含义与判读方法。</p>
+      <div class="meta">
+        <span class="tag">分支 a5_layered</span>
+        <span class="tag">提交 700442b</span>
+        <span class="tag">2 机 × 16 卡 · EP world 32</span>
+        <span class="tag">bs=maxBs=64 · k=8 · h=7168</span>
+      </div>
+    </header>
+
+    <h2 id="collect">0. 采集与总览</h2>
+    <p>所有内核打点都带 <code>[ln]</code> 前缀，<code>scripts/run_a3_layered.sh</code> 用 grep 把 <code>[ln]</code> / <code>[ln-host]</code> / 配置行 / 错误行实时回显到终端，同时：</p>
+    <ul>
+      <li>终端与 <code>logs/a3-&lt;时间&gt;-rank&lt;N&gt;.log</code>：过滤后的输出；</li>
+      <li><code>logs/cann/</code>：完整 CANN/device 日志（设备侧 printf 的来源）；</li>
+      <li><code>logs/last-trace.log</code>：运行结束时汇总的最后 200 行 <code>[ln]</code>。</li>
+    </ul>
+    <p>日志行的完整形式是 <code>[AIV Block N/40] [ln] &lt;marker&gt; ...</code>。方括号里的 <b>N</b> 是打印这条日志的 AIV 核编号（0..39），不是 rank；rank 只出现在显式字段 <code>rank=</code> 里。设备侧环形缓冲区很小，因此：阶段标记每核一次；<code>dx pkt</code> 类每核最多 6 行；<code>dx aaddr</code> 每核最多 2 行；<code>qpa</code> 仅 AIV 0..15 打印。</p>
+
+    <div class="note">
+      <b>阅读顺序建议：</b>先看最后一条 <code>[ln]</code>（<code>stage</code> / <code>tp</code> / <code>sN</code>）确定卡在内核的哪一句，再按本文对应小节核对字段，最后用附录 B 的流程排除。出现 <code>507035</code> 时，报告行的时间戳晚于真正的故障点，故障点由最后一条打点定位。
+    </div>
+
+    <h2 id="common">1. 通用字段</h2>
+    <p>下面这些字段在多个标记里复用，先统一解释。</p>
+    <table>
+      <thead><tr><th>字段</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>aiv=</code></td><td>打印该行的 AIV 核编号（<code>GetBlockIdx()</code>），0..aivNum-1，本配置为 40。</td></tr>
+        <tr><td><code>rank=</code></td><td>EP 通信域内的全局 rank id（<code>epRankId</code>），本配置 0..31。</td></tr>
+        <tr><td><code>rpv= / inSrv=</code></td><td><code>rankInServer</code>，rank 在所属超节点（server）内的编号，0..15。</td></tr>
+        <tr><td><code>srv=</code></td><td><code>serverNum</code>，超节点数，本配置为 2。</td></tr>
+        <tr><td><code>rps=</code></td><td><code>ranksPerServer</code>，每超节点 rank 数，本配置为 16。</td></tr>
+        <tr><td><code>src=</code></td><td>数据来源 server 编号（0 或 1）。</td></tr>
+        <tr><td><code>px=</code></td><td>本节点内的 proxy 卡（同号卡）在 server 内的编号，0..15；dispatch 里就是 <code>rankInServer</code>。</td></tr>
+        <tr><td><code>o=</code></td><td>packet 在批次内的序号（ordinal），0..packetCount-1。</td></tr>
+        <tr><td><code>pk=</code></td><td>packet 总数；<code>ch=</code> 为 chunk 数 = <code>ceil(pk / dispatchChunkPackets)</code>，本配置 chunkPackets=9。</td></tr>
+        <tr><td><code>mem=</code></td><td>member 总数（一个 token 命中某 server 的专家数之和）。</td></tr>
+        <tr><td><code>mb= / mc=</code></td><td>memberBegin（本 packet 的 member 起始下标）与 memberCount（本 packet 的 member 数）。</td></tr>
+        <tr><td><code>lm=</code></td><td>localMemberCount：本 packet 中真正属于本 rank 的 member 数（经 expert 归属过滤后）。</td></tr>
+        <tr><td><code>mi=</code></td><td>memberIndex = memberBegin + member，在全批次 member 数组中的绝对下标。</td></tr>
+        <tr><td><code>ing=</code></td><td>ingress 页偏移（payload 区内的字节偏移），高 32 位.低 32 位十六进制打印。</td></tr>
+        <tr><td><code>b= / e=</code></td><td>begin/end：本核负责的 packet 区间；在 <code>rpers</code> 里是 packet 的起止序号。</td></tr>
+        <tr><td><code>w0..w4</code></td><td>直接读出的批次头原始 5 个 32-bit word（含义随上下文见各节）。</td></tr>
+        <tr><td><code>hi.lo</code></td><td>64 位值的十六进制形式 <code>回报高32.低32</code>，用于核对是否发生 32 位截断。</td></tr>
+        <tr><td><code>my=..</code></td><td>本 worker 在 chunk 内再切分到的 packet 子区间 <code>[myBegin, myEnd)</code>。</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="dispatch-life">2. dispatch 生命周期</h2>
+    <p>来自 <code>cam_moe_dispatch_normal_layered.cpp</code>，用 <code>dx</code> 前缀。</p>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义与判读</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>dx boot</code></td>
+          <td class="flds"><code>aiv rank rpv bs max k srv h ck lexp</code></td>
+          <td>内核入口。核对运行参数：<code>bs</code>=本次 token 数、<code>max</code>=maxBs 容量、<code>k</code>=topk、<code>h</code>=hidden、<code>ck</code>=dispatchChunkPackets、<code>lexp</code>=本地专家数（moeExpertNum/epWorldSize=8）。参数与预期不符时后面的地址全部不可信。</td>
+        </tr>
+        <tr>
+          <td><code>dx s1</code></td>
+          <td class="flds"><code>aiv</code></td>
+          <td>批次头（每个目标 server 的 32B <code>DispatchBatchMeta</code>）已构建完，随后进入记录构建 + 流水线 scratch 初始化。</td>
+        </tr>
+        <tr>
+          <td><code>dx s2</code></td>
+          <td class="flds"><code>aiv</code></td>
+          <td>记录构建与 scratch 初始化完成，即将进入 <code>RunPipeline</code>（发送/接收/消费主循环）。</td>
+        </tr>
+        <tr>
+          <td><code>dx s3</code></td>
+          <td class="flds"><code>aiv</code></td>
+          <td>主流水线结束，随后进入 <code>DrainOutbound</code> 收尾。</td>
+        </tr>
+        <tr>
+          <td><code>dx s4</code></td>
+          <td class="flds"><code>aiv</code></td>
+          <td>dispatch 内核全部完成。全部核都出现 <code>s4</code> 才说明 dispatch 没卡死/没异常。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="send">3. 发送侧</h2>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义与判读</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>dx saddr</code></td>
+          <td class="flds"><code>aiv rank d pk mem b r ing bytes</code></td>
+          <td>
+            首次向目标 server <code>d</code> 发送元数据时打印一次（每个目标 server 各一行）。
+            <code>rank</code>=对端同号卡；<code>b</code>=本端 <code>localOut_</code> 中的批次基址；
+            <code>r</code>=对端窗口 <code>WindowIn(rank)</code> 中的目标地址；
+            <code>ing</code>=该批次的 sendIngress 偏移；<code>bytes</code>=该批次 payload 字节
+            （<code>DispatchBatchPayloadBytes</code>）。<br>
+            <b>判读：</b>把 <code>r</code> 与本端 <code>b</code> 的低 32 位、以及接收端 <code>ihdr</code>/<code>recv</code> 打出的 <code>ing</code> 对齐，可确认「发送目标」和「接收解析」是否指向同一页。
+          </td>
+        </tr>
+        <tr>
+          <td><code>dx send</code></td>
+          <td class="flds"><code>aiv srv pk ch</code></td>
+          <td>向 server <code>srv</code> 的发送进度首次为 0 时打印（每核每 server 一次）：<code>pk</code>=packet 数，<code>ch</code>=chunk 数。出现后若迟迟没有对应 <code>rdone</code>，说明发送/对端接收卡住。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="ingress">4. 跨机 ingress 接收（同号卡）</h2>
+    <p>由本节点接收核执行：读对端 RDMA 写入的批次头，再 fanout 给本节点 16 个 owner 卡。</p>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义与判读</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>dx recv0</code></td>
+          <td class="flds"><code>aiv src</code></td>
+          <td>该源 server 本轮是空批次（<code>memberCount==0</code>）：清零本地的 reverseCount、给每个 owner 写空 meta、回 <code>DISPATCH_REVERSE_DONE</code>。出现它说明该源真的没数据，不是丢包。</td>
+        </tr>
+        <tr>
+          <td><code>dx ihdr</code></td>
+          <td class="flds"><code>aiv src pk mem w2 w3 w4 ing</code></td>
+          <td>
+            首次读到跨机 ingress 批次头时打印。<code>w2</code>=packetMetaOffset（应为 32），
+            <code>w3</code>=tokenRecordOffset（本配置 800），<code>w4</code>=memberMetaOffset
+            （64 packet/240 member → 922400；63/248 → 908000）。<br>
+            <b>判读：</b>任一为 0 或明显异常，说明读到的不是发送端写的那个头（页映射错/被覆盖），后续所有解析都不可信。
+          </td>
+        </tr>
+        <tr>
+          <td><code>dx recv</code></td>
+          <td class="flds"><code>aiv src pk mem ing</code></td>
+          <td>头部解析成功、且已把 packetMeta/memberMeta fanout 给本地每个 owner 后打印。它和 <code>ihdr</code> 成对出现。</td>
+        </tr>
+        <tr>
+          <td><code>dx rhdr</code></td>
+          <td class="flds"><code>aiv src ch pk mem w2 w3 w4</code></td>
+          <td>处理第 <code>ch</code> 个 chunk 前重新读取同一个 ingress 头。出现 w2/w3/w4 与 <code>ihdr</code> 不一致，说明 ingress 页在消费过程中被改写（复用过早或区域重叠）。</td>
+        </tr>
+        <tr>
+          <td><code>dx rchunk</code></td>
+          <td class="flds"><code>aiv src ch pk</code></td>
+          <td>第 <code>ch</code> 个 chunk 的 tokenRecord 段已到齐并处理。</td>
+        </tr>
+        <tr>
+          <td><code>dx rdone</code></td>
+          <td class="flds"><code>aiv src</code></td>
+          <td>该源 server 的所有 chunk 收完，向发送端回 <code>DISPATCH_REVERSE_DONE</code>（表示对端该批次可复用）。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="owner">5. owner 元数据消费</h2>
+    <p>本节点每个 rank（owner）从本地 fanout 区读取元数据，并把 payload 拷进 <code>recv_x</code>。</p>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义与判读</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>dx own</code></td>
+          <td class="flds"><code>aiv src px pk ch ing</code></td>
+          <td>owner 核首次处理某 (sourceServer, proxy) 组：<code>pk</code>=packet 数、<code>ch</code>=chunk 数、<code>ing</code>=payload 页偏移（由 fanout 头 w6/w7 带过来）。</td>
+        </tr>
+        <tr>
+          <td><code>dx ohdr</code></td>
+          <td class="flds"><code>aiv src px w0 w1 w2 w3 w4</code></td>
+          <td>
+            owner 读到的 fanout 头原文。<b>正常值：</b><code>w0</code>=packets、<code>w1</code>=members、
+            <code>w2</code>=32、<code>w3</code>=0（fanout 头不使用 tokenRecordOffset）、
+            <code>w4</code>=AlignUp(32 + packets×12)（64 packet → 800；63 → 768）。<br>
+            owner 的报错多数从这里开始：<code>w1</code> 异常会直接把 <code>memberCount</code> 放大。
+          </td>
+        </tr>
+        <tr>
+          <td><code>dx ochunk</code></td>
+          <td class="flds"><code>aiv src px ch b e my=..</code></td>
+          <td>第 <code>ch</code> 个 chunk 的 packet 区间 <code>[b,e)</code>，以及本 worker 再切分的 <code>[myBegin,myEnd)</code>。用于确认 packet 没有漏处理/重复处理。</td>
+        </tr>
+        <tr>
+          <td><code>dx pkt</code></td>
+          <td class="flds"><code>aiv src px o t mb mc lm r0</code></td>
+          <td>
+            每个 packet 的消费快照：<code>t</code>=sourceToken、<code>mb/mc</code>=member 区间、
+            <code>lm</code>=本 rank 命中的 member 数、<code>r0</code>=第一个 compact 目的地行号。<br>
+            <b>判读：</b><code>mc</code> 必须 ≤ k×（单 token 最多命中 k 个专家；这里上限是 k=8 的同 server 部分，正常 ≤8）；
+            <code>lm</code>=0 表示该 packet 不属于本 rank，正常跳过；<code>r0</code> 必须落在本 rank 的 recv 行范围内。
+          </td>
+        </tr>
+        <tr>
+          <td><code>dx odone</code></td>
+          <td class="flds"><code>aiv src px</code></td>
+          <td>该组的全部 chunk 已消费完，向接收核回 <code>DISPATCH_REUSABLE</code>。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="reverse">6. 反向索引持久化（PersistReverseBatch）</h2>
+    <p>owner 侧把每个 member 的 (expert, row, slot, weight) 写成反向索引，供 combine 回送。这一组的 <code>badexp/badrow</code> 是当前 507035 的直接前兆。</p>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义与判读</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>dx rpers</code></td>
+          <td class="flds"><code>aiv src b e pk mem w2 w3 w4</code></td>
+          <td>本核处理的 packet 区间 <code>[b,e)</code> 与该批次头。每核最多 6 行。<code>w4</code> 应等于 memberMetaOffset。</td>
+        </tr>
+        <tr>
+          <td><code>dx aaddr</code></td>
+          <td class="flds"><code>aiv src mmo b m wrap h=.. mv=.. pbd nd</code></td>
+          <td>
+            地址探针（每核最多 2 行，<code>packetBegin==0</code> 时）：<code>mmo</code>=memberMetaOffset；
+            <code>b</code>=批次基址；<code>m</code>=<code>b+mmo</code>；<code>wrap=1</code> 表示低 32 位回绕（32 位截断）；
+            <code>h</code>=在 <code>b</code> 读到的前 4 word（批次头）；<code>mv</code>=在 <code>m</code> 读到的前 4 word（member[0] 起）。<br>
+            <b>正常：</b><code>m-b == mmo</code>、<code>wrap=0</code>、<code>mv</code> 的 expert 落在本 server 专家范围内（如 123）。
+            <b>异常：</b><code>mv</code> 与 <code>h</code> 相同 → member 区被批次头覆盖。<br>
+            <b>本轮新增：</b><code>pbd</code>=该页实际需要的 payload 字节；
+            <code>nd</code>=到下一个 source 页的距离。<b><code>nd &lt; pbd</code> 即为页重叠</b>（尤其 <code>nd ≈ mmo</code>）。
+          </td>
+        </tr>
+        <tr>
+          <td><code>dx rslot</code></td>
+          <td class="flds"><code>aiv src o mi slot e row begin cnt</code></td>
+          <td>member 的 <code>topkSlot</code> 不在 <code>[0,k)</code>。slot 越界会让后面的 route 读取跳出 token record，属于内容错位信号。</td>
+        </tr>
+        <tr>
+          <td><code>dx badexp</code></td>
+          <td class="flds"><code>aiv e row begin cnt mb mc mi</code></td>
+          <td>
+            member 的 expertId 不在本批次的合法段 <code>[sourceServer×expertsPerServer, +expertsPerServer)</code>
+            （本配置每 server 128 个专家，起点 0 或 128；<code>begin</code>=段起点，<code>cnt</code>=段长度）。<br>
+            <b>判读：</b>例如 rank0 打出 <code>e=131 begin=0 cnt=128</code>，131 是 peer server 的专家却出现在 source server 0 的批次里 → member 内容错位，不是正常数据。
+          </td>
+        </tr>
+        <tr>
+          <td><code>dx badrow</code></td>
+          <td class="flds"><code>aiv e lx off er row bound mb mc mi</code></td>
+          <td>
+            专家行号越界：<code>row = off + er</code>（off=该专家在 recv 中的起始行，er=member 记录的专家内行号），
+            <code>bound</code>=本 rank recv 行数上限（最后一个本地专家的 offset+count）。<code>lx</code>=localExpert 编号。<br>
+            <b>判读：</b>越过 <code>bound</code> 后写 <code>recv_x</code> 就会变成非法 GM 访问 → 507035。
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="warn">
+      <b>当前根因方向：</b>这轮日志中 <code>b</code>/<code>m</code> 地址算术完全正确（<code>m-b</code> 精确等于 <code>mmo</code>、<code>wrap=0</code>），
+      但 <code>mv</code> 读到的内容是批次头（rank10：<code>mv=63,248,32,800</code>），说明错的是<b>内容</b>而不是地址计算。
+      首要假设是 ingress 页间距/尺寸小于该页 payload，页与页互相覆盖；<code>aaddr</code> 新增的 <code>pbd/nd</code> 就是用来直接判定这一点的。
+    </div>
+
+    <h2 id="notify">7. notify_dispatch</h2>
+    <p>来自 <code>notify_dispatch_normal_layered.cpp</code>，负责路由统计、控制面（count/base-ack）、行基址分配与元数据 fanout。它有三类打点：入口/配置快照、阶段标记、字段级快照。</p>
+
+    <h3>7.1 入口与阶段推进</h3>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>boot notify_dispatch_normal_layered</code></td><td class="flds">—</td><td>notify 内核入口。</td></tr>
+        <tr><td><code>tiling key 23 entered</code></td><td class="flds">—</td><td>命中分层 dispatch 的 tiling key 23。</td></tr>
+        <tr><td><code>t23 data ok</code></td><td class="flds"><code>rank world aiv</code></td><td>tiling 结构解析成功，参数已取到。</td></tr>
+        <tr><td><code>t23 pre-init</code> / <code>t23 post-init</code></td><td class="flds">—</td><td>Init 的进入/退出（夹住 context/QP 绑定）。</td></tr>
+        <tr><td><code>t23 post-process</code></td><td class="flds">—</td><td>Process 主体完成。</td></tr>
+        <tr><td><code>done notify_dispatch_normal_layered</code></td><td class="flds">—</td><td>notify 正常退出。缺这一行说明卡在某个 stage。</td></tr>
+        <tr><td><code>stage N</code></td><td class="flds">—</td><td>阶段边界：仅 AIV0 打印，且前后有 <code>PipeBarrier</code> + 全核 <code>SyncAll</code>。<b>最后一条 stage 就是故障/挂死所在阶段。</b></td></tr>
+        <tr><td><code>tp P aiv V</code></td><td class="flds"><code>P aiv V</code></td><td>阶段内细粒度标记，编号规则 <code>stage×100+step</code>（如 <code>tp 402</code>）。不做核间同步，可精确定位到某条语句；<code>v</code> 携带该处的循环下标（token / rank / target）。</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.2 配置与 context 快照（仅 AIV0，出口前打印一次）</h3>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>init rank</code></td><td class="flds"><code>rank/world inSrv srv rps ex</code></td><td>rank/world、server 内编号、server 数、每 server rank 数、全局专家数。</td></tr>
+        <tr><td><code>init aiv</code></td><td class="flds"><code>aiv bs maxBs slots k h</code></td><td>AIV 数、token 数、容量、每轮 slot 数、topk、hidden。核对 tiling 是否符合预期。</td></tr>
+        <tr><td><code>init gm</code>（两行）</td><td class="flds"><code>roce topk recv plan</code> / <code>total ws planElems rnd</code></td><td>各 GM 指针的低 32 位、plan 元素数、物理轮数。可与 host 侧 <code>tensor.data_ptr()</code> 低 32 位对照，发现传参错位。</td></tr>
+        <tr><td><code>init off</code></td><td class="flds"><code>cnt mcnt slot exp leoff lecnt</code></td><td>plan 内各 section 的 int32 元素偏移：packetCount、dispatchMemberCount、packetSlot、expertCount、localExpertOffset、localExpertCount。</td></tr>
+        <tr><td><code>ctx raw</code></td><td class="flds"><code>raw dim infoSz info</code></td><td>HCCL context 原始指针与维度、AiRMA info 区大小/指针。<code>raw=0</code> 表示 <code>GetHcclContext</code> 没拿到东西；<code>dim=0</code> 但 raw≠0 表示 context 结构不匹配；<code>infoSz=0</code> 表示 AiRMA 段没建。</td></tr>
+        <tr><td><code>ctx sz</code></td><td class="flds"><code>winMB localIn</code></td><td>通信域 rank 数、窗口大小（MB）、本 rank <code>WindowIn</code> 低 32 位。</td></tr>
+        <tr><td><code>ctx same</code> / <code>ctx peer</code></td><td class="flds"><code>r ptr win</code></td><td>同节点另一个 rank / 对端同号 rank 的 window 指针。<code>win=0</code> 表示对端窗口未映射，后续 MTE/RDMA 必然出问题。</td></tr>
+        <tr><td><code>ctx qptab</code></td><td class="flds"><code>qptab qpnum</code></td><td>aiRMA QP 表指针与 QP 数。<code>qptab=0</code> 时所有 <code>PostRdmaSend</code> 都返回 false（见 <code>tp 705/706/1304/1305</code>）。</td></tr>
+        <tr><td><code>end win</code></td><td class="flds"><code>t r in out</code></td><td>对每个目标 server 列出同号 rank 的 <code>WindowIn/WindowOut</code> 低 32 位。</td></tr>
+        <tr><td><code>end aiv</code></td><td class="flds"><code>aiv rank winB rps srv</code></td><td>窗口字节数等收尾快照。</td></tr>
+        <tr><td><code>end ctx</code></td><td class="flds"><code>ctx dim aiRmaSz aiRma</code></td><td>与 <code>ctx raw</code> 同源的收尾快照。</td></tr>
+        <tr><td><code>end self</code> / <code>end peer</code></td><td class="flds"><code>in out</code> / <code>r in out</code></td><td>本 rank 与对端同号 rank 的窗口地址。</td></tr>
+        <tr><td><code>end dst</code></td><td class="flds"><code>ctl ack st=&lt;controlStride&gt;/&lt;baseAckStride&gt;</code></td><td>数据面实际写出的两个跨机目标地址：stage6 count-control 与 stage13 base-ack。应与 <code>ctl dst=</code>、<code>ack dst=</code> 的低 32 位一致。</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.3 路由与计划</h3>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>route</code></td><td class="flds"><code>aiv tok=.. dstride mscratch sscratch</code></td><td>AIV0 的路由扫描区间 <code>[begin,end)</code>、UB 里 desc/member/slot scratch 的跨度。</td></tr>
+        <tr><td><code>reduce</code></td><td class="flds"><code>pkt exp tok=.. aiv cslice</code></td><td>前缀和归约的规模：packet 元素数、expert 元素数、token 区间、AIV 数、count slice 对齐后大小。</td></tr>
+        <tr><td><code>outbound</code></td><td class="flds"><code>srv stride</code></td><td>计算 outbound payload 偏移：server 数与该配置下的 recordStride。</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.4 控制面 stage 6（count-control）</h3>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>ctl self</code></td><td class="flds"><code>self proxy rps inSrv</code></td><td>本 rank、目标同号 rank、每 server rank 数、server 内编号。</td></tr>
+        <tr><td><code>ctl dst</code></td><td class="flds"><code>dst src bytes</code></td><td><code>dst</code>=<code>WindowIn(proxy)+off</code> 的低 32 位，<code>src</code>=本地 payload 指针低 32 位，<code>bytes</code>=<code>controlStride</code>。必须满足 <code>dst == in+off</code>。</td></tr>
+        <tr><td><code>ctl in</code></td><td class="flds"><code>in off foff</code></td><td>窗口基址、控制区偏移、flag 偏移。用于核对 <code>dst</code> 是否由正确的 <code>in</code> 推出。</td></tr>
+        <tr><td><code>qp</code></td><td class="flds"><code>dst info num size addr</code></td><td>目标 rank 的 QP 描述：aiRMAInfo 指针、QP 数、单 QP 字节、QP 表地址。</td></tr>
+        <tr><td><code>sq</code></td><td class="flds"><code>dst head tail depth</code></td><td>软件队列的 head/tail/depth。发送卡住时 tail 不前进即可确认。</td></tr>
+        <tr><td><code>qpr</code></td><td class="flds"><code>dst buf wqesz wqn db sl n cur</code></td><td>QP 环形缓冲地址、WQE 大小、WQN、doorbell 地址、slot、rank 总数/当前 rank。任一为 0 都会在 PostRdmaSend 里非法访问。</td></tr>
+        <tr><td><code>mem</code></td><td class="flds"><code>dst tbl strd max det</code></td><td>memDetail 表地址、stride、最大项数、当前 rank 的 detail 指针。<code>det=0</code> 时不会打印 <code>key</code>。</td></tr>
+        <tr><td><code>key</code></td><td class="flds"><code>dst r l</code></td><td>远端/本地 memory key。rkey 与对端注册窗口不匹配时 RDMA 写入会失败或超时。</td></tr>
+      </tbody>
+    </table>
+
+    <h3>7.5 行基址、base-ack 与 member 修正</h3>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>owner</code></td><td class="flds"><code>rows phys lexp</code></td><td>本 rank 接收的总行数 <code>rows</code>、对齐后的物理行数 <code>phys</code>、本地专家数 <code>lexp</code>。它是 recv_x 的行容量来源。</td></tr>
+        <tr><td><code>ack</code></td><td class="flds"><code>src in ack dst st</code></td><td>stage13 把 base-ack 回送 source：<code>ack</code>=本地 ack 区地址、<code>dst</code>=<code>WindowIn(source)+ackOff</code>、<code>st</code>=<code>baseAckStride</code>。判读同 <code>ctl dst</code>。</td></tr>
+        <tr><td><code>s14 bad</code></td><td class="flds"><code>aiv pkt expert begin tgt mc</code></td><td>member 的专家不属于本 packet 的目标 server 段（会令无符号减法回绕），已跳过。仅打首个 member。<b>出现即内容错位。</b></td></tr>
+        <tr><td><code>s14 base</code></td><td class="flds"><code>aiv pkt expert own lx base row</code></td><td>跨 server packet 首个 member 的行基址快照：<code>own</code>=负责该专家的 rank、<code>lx</code>=本地专家号、<code>base</code>=该专家起始行、<code>row</code>=member 局部行号。<code>base</code> 异常大/负说明 base-ack 没落到正确 lane。</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="combine">8. combine</h2>
+    <p>来自 <code>cam_moe_combine_normal_layered.cpp</code>，用 <code>cx</code> 前缀。本轮 dispatch 失败时 combine 不会启动，因此这些行通常不出现。</p>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>cx boot</code></td><td class="flds"><code>aiv rank bs real k srv h lexp oc ck</code></td><td>combine 入口：token 数、realMaxBs、topk、server 数、hidden、本地专家数、ownerCapacity、chunkPackets。</td></tr>
+        <tr><td><code>cx c1</code></td><td class="flds"><code>aiv</code></td><td>进入 <code>FanoutExpertBases</code>（专家偏移发给本地其他 rank）之前。</td></tr>
+        <tr><td><code>cx c2</code></td><td class="flds"><code>aiv</code></td><td>专家基址 fanout 完成。</td></tr>
+        <tr><td><code>cx c3</code></td><td class="flds"><code>aiv</code></td><td>owner-ready 全卡 barrier 完成。</td></tr>
+        <tr><td><code>cx c4</code></td><td class="flds"><code>aiv</code></td><td>partial 发送流水线完成。</td></tr>
+        <tr><td><code>cx c5</code></td><td class="flds"><code>aiv</code></td><td>owner-consumed 发布完成。</td></tr>
+        <tr><td><code>cx c6</code></td><td class="flds"><code>aiv</code></td><td>跨 target server 求和（<code>FinalizeOutput</code>）完成。</td></tr>
+        <tr><td><code>cx c7</code></td><td class="flds"><code>aiv</code></td><td>combine 全部完成。<code>c7</code> 出现即 combine 正常走完。</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="qpa">9. RDMA 提交 qpa</h2>
+    <p>在 <code>cam_moe_layered_comm.h</code> 的 <code>PostRdmaSend</code> 内，仅 AIV 0..15 打印。</p>
+    <table>
+      <thead><tr><th>标记</th><th>字段</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>qpa</code></td>
+          <td class="flds"><code>aiv dst dva rkey raddr rsz head tail buf db</code></td>
+          <td>
+            <code>dva</code>=本次 WQE 要写的远端虚地址（调用方传入的 <code>WindowIn(dst)+off</code>）；
+            <code>rkey/raddr/rsz</code>=AiRMA REMOTE_INPUT 的注册 key/地址/大小；
+            <code>head/tail</code>=QP 指针；<code>buf</code>=WQE 环地址；<code>db</code>=doorbell 地址。<br>
+            <b>判读：</b><code>dva</code> 应落在 <code>[raddr, raddr+rsz)</code> 内；否则说明写到了未注册窗口（RDMA 失败/对端越界）。<code>buf/db</code> 为 0 会在提交时非法访问。
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="const">附录 A. 布局常量（本配置）</h2>
+    <table>
+      <thead><tr><th>项</th><th>值</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td><code>DispatchBatchMeta</code></td><td>32 B / 8 word</td><td>w0=packets，w1=members，w2=packetMetaOffset(32)，w3=tokenRecordOffset，w4=memberMetaOffset，w5=0，w6/w7=ingress lo/hi（仅 fanout 头）。</td></tr>
+        <tr><td><code>DispatchPacketMeta</code></td><td>12 B</td><td>sourceToken，memberBegin，memberCount。</td></tr>
+        <tr><td><code>DispatchMemberMeta</code></td><td>12 B</td><td>expertId，expertRow，topkSlot。</td></tr>
+        <tr><td><code>SourcePacketDesc</code></td><td>16 B</td><td>sourceToken，memberBegin，memberCount，dispatchOrdinal。</td></tr>
+        <tr><td><code>recordStride</code></td><td>14400 B</td><td><code>DispatchTopkRouteOffset(h=7168, 2B)</code> = 14336，再加 8×8B 路由项。</td></tr>
+        <tr><td><code>tokenRecordOffset</code></td><td>800</td><td>AlignUp(32 + packets×12)（64 packet）。</td></tr>
+        <tr><td><code>memberMetaOffset</code></td><td>922400 / 908000</td><td>64 packet/240 member → 922400；63 packet/248 member → 908000（网络 ingress 头）。</td></tr>
+        <tr><td>fanout 头 memberMetaOffset</td><td>800 / 768</td><td>owner 侧只 fanout 元数据，不含 tokenRecord：AlignUp(32+packets×12)。</td></tr>
+        <tr><td>运行参数</td><td>bs=maxBs=64，k=8，h=7168，srv=2，rps=16，lexp=8，expertsPerServer=128，ck=9，aivNum=40</td><td>本次双机 A3 复现配置。</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="flow">附录 B. 507035 判读流程</h2>
+    <ol>
+      <li><b>定位故障点：</b>取最后一条 <code>[ln]</code>。是 <code>stage N</code>/<code>tp P</code> 就查 notify 对应阶段；是 <code>dx sN</code> 就说明在 dispatch 的对应阶段。</li>
+      <li><b>核对参数：</b><code>dx boot</code> / <code>init aiv</code> 的 bs、k、h、srv、lexp 是否与预期一致；不一致先查 tiling。</li>
+      <li><b>排除 context/QP：</b>notify 的 <code>ctx raw</code>/<code>ctx same</code>/<code>ctx peer</code>/<code>ctx qptab</code> 是否有 0；<code>qpa</code> 里 <code>dva</code> 是否在 <code>[raddr,raddr+rsz)</code> 内。</li>
+      <li><b>核对跨机目标：</b><code>ctl dst == ctl in + off</code>、<code>ack dst</code> 与 <code>end dst</code> 的低 32 位一致；<code>saddr</code> 的 <code>r</code> 与接收端 <code>ing</code> 对应同一页。</li>
+      <li><b>核对头：</b><code>ihdr</code>/<code>rhdr</code> 的 w2=32、w3=800、w4=922400/908000；<code>ohdr</code> 的 w2=32、w4=AlignUp(32+pk×12)。</li>
+      <li><b>判断内容是否错位：</b><code>aaddr</code> 的 <code>mv</code> 若等于批次头，或 <code>badexp</code>/<code>badrow</code>/<code>rslot</code>/<code>s14 bad</code> 出现，即内容错位。</li>
+      <li><b>判断是否页重叠：</b><code>aaddr</code> 的 <code>nd &lt; pbd</code>（尤其 <code>nd ≈ mmo</code>）成立 → ingress 页间距/outbound 尺寸算小；否则继续查 fanout 拷贝区间。</li>
+      <li><b>对照健康基线：</b>dispatch 全核出现 <code>s4</code>；notify 出现 <code>done</code>；combine 出现 <code>cx c7</code>；最后 <code>[Rank N] [correctness] passed</code>。</li>
+    </ol>
+
+    <footer>
+      文档由 A3 分层通信调试过程整理 · 生成于 2026-12-01 · 对应 a5_layered 提交 700442b。
+      打点源码：<code>csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp</code>、<code>notify_dispatch_normal_layered.cpp</code>、<code>cam_moe_combine_normal_layered.cpp</code>、<code>cam_moe_layered_comm.h</code>。
+    </footer>
+  </main>
+</div>
+<script>
+  (function () {
+    var input = document.createElement('input');
+    input.className = 'filter';
+    input.type = 'text';
+    input.placeholder = '过滤标记 / 字段（例如 aaddr、badexp、nd、ohdr）…';
+    var main = document.querySelector('main');
+    var firstH2 = main.querySelector('h2');
+    main.insertBefore(input, firstH2);
+    input.addEventListener('input', function () {
+      var q = input.value.trim().toLowerCase();
+      var tables = main.querySelectorAll('table');
+      for (var t = 0; t < tables.length; t++) {
+        var rows = tables[t].querySelectorAll('tbody tr');
+        for (var r = 0; r < rows.length; r++) {
+          var hit = q === '' || rows[r].textContent.toLowerCase().indexOf(q) !== -1;
+          rows[r].style.display = hit ? '' : 'none';
+        }
+      }
+    });
+  })();
+</script>
+</body>
+</html>
