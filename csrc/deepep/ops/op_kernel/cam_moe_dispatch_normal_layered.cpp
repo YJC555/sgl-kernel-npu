@@ -682,7 +682,12 @@ private:
         const uint32_t end = min(packets, begin + info_.dispatchChunkPackets);
         const uint32_t myBegin = begin + static_cast<uint64_t>(end - begin) * worker / workers;
         const uint32_t myEnd = begin + static_cast<uint64_t>(end - begin) * (worker + 1U) / workers;
-        const uint32_t proxyRank = sourceServer * info_.ranksPerServer + proxy;
+        // The payload of every source server is fanned into the same-node proxy
+        // rank of this server (sourceServer_ * ranksPerServer + proxy); only the
+        // metadata is copied across servers. Using sourceServer here resolves to
+        // a peer on the remote node, so the following LoadPeerBytes would be an
+        // MTE access to cross-device memory (507035).
+        const uint32_t proxyRank = sourceServer_ * info_.ranksPerServer + proxy;
         auto *proxyBatch = (__gm__ uint8_t *)comm_.WindowIn(proxyRank) + DispatchPayloadAddress(layout_, ingress);
         const uint32_t tokenOffset = AlignUp(packetOffset + packets * sizeof(DispatchPacketMeta));
         ConsumeMetadataLaneSlice(batch, packetOffset, memberOffset, proxyBatch, tokenOffset, sourceServer, proxy,
