@@ -12,6 +12,24 @@ namespace {
 constexpr uint32_t kPeerCopyTileBytes = 16U * 1024U;
 constexpr uint32_t kMaxTopk = 16U;
 
+// Dispatch tracing. notify printed "end ..." on every rank, but dispatch had no
+// marker at all, so a 507035 trap could not be attributed to a stage. Every
+// marker keeps the "[ln]" prefix so scripts/run_a3_layered.sh and last-trace.log
+// keep collecting them. Stage markers print once per core; per-packet markers
+// are capped per core so the small per-core ring buffer keeps the last lines.
+#ifndef DEEPEP_LAYERED_DEBUG_LOG
+#define DEEPEP_LAYERED_DEBUG_LOG 1
+#endif
+
+#if DEEPEP_LAYERED_DEBUG_LOG
+#define DXLOG(...) printf(__VA_ARGS__)
+#else
+#define DXLOG(...) \
+    do {           \
+    } while (0)
+#endif
+constexpr uint32_t kDebugPacketLines = 6U;
+
 template <typename T>
 class CamMoeDispatchNormalLayered
 {
@@ -37,25 +55,33 @@ public:
         scratch_ = (__gm__ uint32_t *)workspace;
         sourceServer_ = info_.epRankId / info_.ranksPerServer;
         localExperts_ = info_.moeExpertNum / info_.epWorldSize;
+        expertsPerServer_ = localExperts_ * info_.ranksPerServer;
         layout_ = MakeWindowLayout(info_.moeExpertNum, info_.epWorldSize, info_.ranksPerServer, info_.serverNum,
                                    info_.physicalRounds, info_.slotsPerServer, info_.recordStride, info_.partialStride,
                                    info_.k, info_.isHybridDeployment != 0U);
         comm_.Init(info_.epRankId, roceContext, hcommUb, info_.isHybridDeployment != 0U);
         localOut_ = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
         epoch_ = static_cast<uint64_t>(header_->epochLo) | (static_cast<uint64_t>(header_->epochHi) << 32U);
+        DXLOG("[ln] dx boot aiv=%u rank=%u rpv=%u bs=%u max=%u k=%u srv=%u h=%u ck=%u lexp=%u\n",
+              static_cast<uint32_t>(GetBlockIdx()), info_.epRankId, info_.rankInServer, info_.bs, info_.maxBs, info_.k,
+              info_.serverNum, info_.h, info_.dispatchChunkPackets, localExperts_);
     }
 
     __aicore__ inline void Process()
     {
         BuildBatchMeta();
         SyncAll<true>();
+        DXLOG("[ln] dx s1 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         BuildRecordsParallel();
         InitPipelineScratch();
         SyncAll<true>();
+        DXLOG("[ln] dx s2 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         RunPipeline();
+        DXLOG("[ln] dx s3 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         SyncAll<true>();
         DrainOutbound();
         SyncAll<true>();
+        DXLOG("[ln] dx s4 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
     }
 
 private:
@@ -452,6 +478,10 @@ private:
         uint32_t current = LoadWord(state + server);
         const uint32_t chunks = ChunkCount(PacketCount(server));  // 切分多少个chunk
         const uint32_t next = current & 0x1fffffffU;              // 获取发送进度
+        if (next == 0U) {
+            DXLOG("[ln] dx send aiv=%u srv=%u pk=%u ch=%u\n", static_cast<uint32_t>(GetBlockIdx()), server,
+                  PacketCount(server), chunks);
+        }
         if (next <= chunks) {
             if (next == 0U) {
                 /* 把元数据（头部 packetMeta + memberMeta；单 chunk 时连 tokenRecord 一起）写到对端 ingress，并置
@@ -536,6 +566,7 @@ private:
             LoadPeerBytes(entry, sizeof(uint32_t));
             const uint32_t expectedPackets = copyUb_->template ReinterpretCast<uint32_t>().GetValue(0);
             if (expectedPackets == 0U) {  // 源 server 无 token 发来
+                DXLOG("[ln] dx recv0 aiv=%u src=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer);
                 const uint32_t zero = 0U;
                 StoreWords((__gm__ uint32_t *)(plan_ + p.reverseCount + sourceServer), &zero, 1U);
                 for (uint32_t owner = 0U; owner < info_.ranksPerServer; ++owner) {  // 给每个本地rank写空的meta
@@ -569,6 +600,10 @@ private:
             }
             PublishOwnerPipelineFlag(sourceServer, 0U,
                                      Phase::DISPATCH_METADATA_READY);  // 给本地rank发送DISPATCH_METADATA_READY
+            const uint64_t ing = IngressOffset(sourceServer, false);
+            DXLOG("[ln] dx recv aiv=%u src=%u pk=%u mem=%u ing=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
+                  sourceServer, meta.packetCount, meta.memberCount, static_cast<uint32_t>(ing >> 32U),
+                  static_cast<uint32_t>(ing));
             const uint32_t initial = 1U;
             StoreWords(state + info_.serverNum + sourceServer, &initial, 1U);
             return false;
@@ -598,9 +633,12 @@ private:
         const uint32_t begin = chunk * info_.dispatchChunkPackets;
         const uint32_t end = min(packets, begin + info_.dispatchChunkPackets);
         PersistReverseBatch(sourceServer, batch, meta, begin, end);  // 建立反查项
+        DXLOG("[ln] dx rchunk aiv=%u src=%u ch=%u pk=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer, chunk,
+              packets);
         ++next;
         StoreWords(state + info_.serverNum + sourceServer, &next, 1U);
         if (next > chunks) {
+            DXLOG("[ln] dx rdone aiv=%u src=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer);
             auto *done = (__gm__ uint64_t *)(in + SourcePipelineAddress(sourceServer, sourceServer_,
                                                                         layout_.dispatchMaxChunks + 1U));
             CopyPeerFlag(
@@ -663,11 +701,15 @@ private:
             static_cast<uint64_t>(ingressOffsetLo) | (static_cast<uint64_t>(ingressOffsetHi) << 32U);
         const uint32_t chunks = ChunkCount(packets);  // 获取chunk数
         if (next == 0U) {
+            DXLOG("[ln] dx own aiv=%u src=%u px=%u pk=%u ch=%u ing=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
+                  sourceServer, proxy, packets, chunks, static_cast<uint32_t>(ingress >> 32U),
+                  static_cast<uint32_t>(ingress));
             const uint32_t initial = 1U;
             StoreWords(state + index, &initial, 1U);
             return false;
         }
         if (next > chunks) {
+            DXLOG("[ln] dx odone aiv=%u src=%u px=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer, proxy);
             const uint32_t complete = 0xffffffffU;
             StoreWords(state + index, &complete, 1U);
             return false;
@@ -690,6 +732,8 @@ private:
         const uint32_t proxyRank = sourceServer_ * info_.ranksPerServer + proxy;
         auto *proxyBatch = (__gm__ uint8_t *)comm_.WindowIn(proxyRank) + DispatchPayloadAddress(layout_, ingress);
         const uint32_t tokenOffset = AlignUp(packetOffset + packets * sizeof(DispatchPacketMeta));
+        DXLOG("[ln] dx ochunk aiv=%u src=%u px=%u ch=%u b=%u e=%u my=%u..%u\n", static_cast<uint32_t>(GetBlockIdx()),
+              sourceServer, proxy, chunk, begin, end, myBegin, myEnd);
         ConsumeMetadataLaneSlice(batch, packetOffset, memberOffset, proxyBatch, tokenOffset, sourceServer, proxy,
                                  myBegin, myEnd);  // 拷贝实际token
         const uint32_t advanced = next + 1U;
@@ -909,6 +953,12 @@ private:
         uint32_t compactRows[kMaxTopk];
         const uint32_t localMemberCount =
             CollectLocalPacketMembers(metaBatch, memberMetaOffset, memberBegin, memberCount, compactRows);
+        if (dbgPkt_ < kDebugPacketLines) {
+            DXLOG("[ln] dx pkt aiv=%u o=%u mb=%u mc=%u lm=%u r0=%u\n", static_cast<uint32_t>(GetBlockIdx()), ordinal,
+                  memberBegin, memberCount, localMemberCount,
+                  localMemberCount == 0U ? 0U : compactRows[0]);
+            ++dbgPkt_;
+        }
         if (localMemberCount == 0U) {  // 不是本 rank 的，跳过
             return;
         }
@@ -929,6 +979,13 @@ private:
                                                          uint32_t *compactRows)
     {
         uint32_t localMemberCount = 0U;
+        // Highest valid row of this rank's recv_ buffer: the last local expert's
+        // base plus the members stored for it. A member row at or above it would
+        // leave recv_ and fault the MTE3 write in CopyPacketPayloadToRows.
+        const uint32_t lastExpert = localExperts_ == 0U ? 0U : localExperts_ - 1U;
+        const uint32_t rowBound = static_cast<uint32_t>(plan_[header_->localExpertOffset + lastExpert] +
+                                                        plan_[header_->localExpertCountOffset + lastExpert]);
+        const uint32_t expertBegin = sourceServer_ * expertsPerServer_;
         for (uint32_t member = 0U; member < memberCount; ++member) {
             const uint32_t memberIndex = memberBegin + member;
             LoadPeerBytes(metaBatch + memberMetaOffset + memberIndex * sizeof(DispatchMemberMeta),
@@ -936,14 +993,38 @@ private:
             auto memberWords = copyUb_->template ReinterpretCast<int32_t>();
             const int32_t expert = memberWords.GetValue(0);
             const int32_t expertRow = memberWords.GetValue(1);
-            const uint32_t ownerInServer = (static_cast<uint32_t>(expert) / localExperts_) % info_.ranksPerServer;
+            // Same range check as the reference layered dispatch: a member must
+            // name an expert of this server. Without it a stale/corrupted id
+            // aliases onto a local expert (expert % localExperts_) and turns into
+            // an arbitrary row index.
+            const uint32_t expertId = static_cast<uint32_t>(expert);
+            if (expertId < expertBegin || expertId >= expertBegin + expertsPerServer_) {
+                if (dbgBad_ < kDebugPacketLines) {
+                    DXLOG("[ln] dx badexp aiv=%u e=%d row=%d begin=%u cnt=%u mb=%u mc=%u\n",
+                          static_cast<uint32_t>(GetBlockIdx()), expert, expertRow, expertBegin, expertsPerServer_,
+                          memberBegin, memberCount);
+                    ++dbgBad_;
+                }
+                continue;
+            }
+            const uint32_t ownerInServer = (expertId / localExperts_) % info_.ranksPerServer;
             if (ownerInServer != info_.rankInServer) {  // 不是本 rank 的，跳过
                 continue;
             }
 
-            const uint32_t localExpert = static_cast<uint32_t>(expert) % localExperts_;
+            const uint32_t localExpert = expertId % localExperts_;
             const int32_t localOffset = plan_[header_->localExpertOffset + localExpert];
-            compactRows[localMemberCount] = static_cast<uint32_t>(localOffset + expertRow);
+            const uint32_t row = static_cast<uint32_t>(localOffset) + static_cast<uint32_t>(expertRow);
+            if (row >= rowBound) {
+                if (dbgBad_ < kDebugPacketLines) {
+                    DXLOG("[ln] dx badrow aiv=%u e=%u lx=%u off=%d er=%d row=%u bound=%u mb=%u mc=%u\n",
+                          static_cast<uint32_t>(GetBlockIdx()), expertId, localExpert, localOffset, expertRow, row,
+                          rowBound, memberBegin, memberCount);
+                    ++dbgBad_;
+                }
+                continue;
+            }
+            compactRows[localMemberCount] = row;
             ++localMemberCount;
         }
         return localMemberCount;
@@ -1015,6 +1096,9 @@ private:
     uint64_t epoch_{0};
     uint32_t sourceServer_{0};
     uint32_t localExperts_{0};
+    uint32_t expertsPerServer_{0};
+    uint32_t dbgPkt_{0};
+    uint32_t dbgBad_{0};
 };
 }  // namespace
 

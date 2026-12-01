@@ -14,6 +14,21 @@ constexpr uint32_t kMaxTopk = 16U;
 constexpr uint32_t kMaxServers = 32U;
 constexpr uint32_t kProgressStride = static_cast<uint32_t>(COMBINE_FLAG_STRIDE);
 
+// Combine tracing. dispatch is instrumented with "[ln] dx" markers; these
+// "[ln] cx" markers show whether the combine kernel is reached and which stage
+// it stops in. Same "[ln]" prefix keeps scripts/run_a3_layered.sh collecting.
+#ifndef DEEPEP_LAYERED_DEBUG_LOG
+#define DEEPEP_LAYERED_DEBUG_LOG 1
+#endif
+
+#if DEEPEP_LAYERED_DEBUG_LOG
+#define CXLOG(...) printf(__VA_ARGS__)
+#else
+#define CXLOG(...) \
+    do {           \
+    } while (0)
+#endif
+
 template <typename T>
 class CamMoeCombineNormalLayered
 {
@@ -52,14 +67,19 @@ public:
         in_ = (__gm__ uint8_t *)comm_.WindowIn(info_.epRankId);
         outWindow_ = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
         epoch_ = info_.epoch;
+        CXLOG("[ln] cx boot aiv=%u rank=%u bs=%u real=%u k=%u srv=%u h=%u lexp=%u oc=%u ck=%u\n",
+              static_cast<uint32_t>(GetBlockIdx()), info_.epRankId, info_.bs, info_.realMaxBs, info_.k, info_.serverNum,
+              info_.h, localExperts_, ownerCapacity, chunkPackets);
     }
 
     __aicore__ inline void Process()
     {
         StageOwnerRowsAndBases();  // 搬运token到本地通信窗口，并构造专家偏移
         SyncAll<true>();
+        CXLOG("[ln] cx c1 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         FanoutExpertBases();  // 专家偏移发送给本地其他rank
         SyncAll<true>();
+        CXLOG("[ln] cx c2 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         if (GetBlockIdx() == 0U) {  // 全卡barrier
             PublishOwnerReady();
             WaitOwnerReady();
@@ -67,21 +87,26 @@ public:
             WaitServerReady();
         }
         SyncAll<true>();
+        CXLOG("[ln] cx c3 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
 
         RunPartialPipeline();  // 发送
         SyncAll<true>();
+        CXLOG("[ln] cx c4 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         if (GetBlockIdx() == 0U) {
             PublishOwnerConsumed();  // proxy已全部读取，对端stage可复用
         }
         WaitSourcePartials();  // 等待全部server
         SyncAll<true>();
+        CXLOG("[ln] cx c5 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
 
         FinalizeOutput();  // 对每个源 token 跨 target server 求和
         SyncAll<true>();
+        CXLOG("[ln] cx c6 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         // 同步 + 释放
         PublishSourceConsumed();
         WaitConsumed();
         DrainOutbound();
+        CXLOG("[ln] cx c7 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
     }
 
 private:
