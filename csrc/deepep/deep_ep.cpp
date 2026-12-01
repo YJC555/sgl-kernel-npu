@@ -812,6 +812,11 @@ Buffer::internode_dispatch(const torch::Tensor &x, const std::optional<torch::Te
         auto recv_x = at::empty({recv_rows, hidden}, x.options());
         auto recv_topk_idx_i32 = at::full({recv_rows, num_topk}, CamMoeLayered::INVALID_SLOT, int_options);
         auto recv_topk_weights = at::zeros({recv_rows, num_topk}, at::dtype(at::kFloat).device(device));
+        // Host-side launch marker: proves notify's expert_total reached the host
+        // (the first sync after notify) and that the dispatch kernel was queued.
+        std::fprintf(stderr, "[ln-host] launch dispatch rank=%lld recv_rows=%lld plan=%lld\n",
+                     static_cast<long long>(rank), static_cast<long long>(recv_rows),
+                     static_cast<long long>(plan_layout.total));
         EXEC_NPU_CMD(aclnnCamMoeDispatchNormalLayered, layered_context, new_x, new_topk_weights, expert_ids, plan,
                      hcom_ep_name, num_ranks, rank, hcom_ep_name, num_experts, num_nvl_ranks, max_bs, recv_x,
                      recv_topk_idx_i32, recv_topk_weights);
@@ -1026,6 +1031,10 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
         const int64_t topk = topk_idx.size(1);
         const int64_t invocation_id = static_cast<int64_t>(++layered_combine_epoch);
         const int64_t window_capacity = static_cast<int64_t>(layered_window_bytes);
+        std::fprintf(stderr, "[ln-host] launch combine rank=%lld rows=%lld bs=%lld cap=%lld inv=%lld\n",
+                     static_cast<long long>(rank), static_cast<long long>(x.size(0)),
+                     static_cast<long long>(plan_header->bs), static_cast<long long>(owner_capacity),
+                     static_cast<long long>(invocation_id));
         EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name, num_ranks, rank,
                      hcom_ep_name, plan_header->expertNum, plan_header->bs, round, per_round_tokens, num_nvl_ranks,
                      topk, plan_header->maxBs, owner_capacity, invocation_id, window_capacity, combined_x);
