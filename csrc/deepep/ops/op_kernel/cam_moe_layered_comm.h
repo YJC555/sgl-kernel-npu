@@ -147,6 +147,16 @@ public:
                                           static_cast<uint64_t>(dstRank) * qpNum * rdmaInfo_->sizeOfAiRMAWQ);
         auto *headAddr = (__gm__ uint32_t *)qp->headAddr;
         auto *tailAddr = (__gm__ uint32_t *)qp->tailAddr;
+        // Debug: dump the QP descriptor targets so a faulting AIV (named by its
+        // [ln] line) shows exactly which GM addresses PostRdmaSend dereferences.
+        // Guarded to AIV 0..15 to match the stage trace and bound the volume.
+        if (GetBlockIdx() < 16U) {
+            printf("[ln] qpa aiv=%u dst=%u head=%x tail=%x buf=%x db=%x\n",
+                   static_cast<uint32_t>(GetBlockIdx()), dstRank,
+                   static_cast<uint32_t>(reinterpret_cast<uint64_t>(headAddr)),
+                   static_cast<uint32_t>(reinterpret_cast<uint64_t>(tailAddr)),
+                   static_cast<uint32_t>(qp->bufAddr), static_cast<uint32_t>(qp->dbAddr));
+        }
         cacheWriteThrough((__gm__ uint8_t *)headAddr, sizeof(uint64_t));
         uint64_t head = *headAddr;
         const uint64_t start = AscendC::GetSystemCycle();

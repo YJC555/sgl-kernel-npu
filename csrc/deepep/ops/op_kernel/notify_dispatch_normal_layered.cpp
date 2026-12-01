@@ -60,7 +60,7 @@ static_assert(CACHE_LINE_ISOLATION_BYTES % AscendC::CACHE_LINE_SIZE == 0U,
 // evict the earliest lines (boot/init/stage) from the small per-core buffer.
 // Build with -DDEEPEP_LAYERED_DEBUG_AIVS=<aivNum> to trace every core again.
 #ifndef DEEPEP_LAYERED_DEBUG_AIVS
-#define DEEPEP_LAYERED_DEBUG_AIVS 2U
+#define DEEPEP_LAYERED_DEBUG_AIVS 16U
 #endif
 constexpr uint32_t kDebugAivCount = DEEPEP_LAYERED_DEBUG_AIVS;
 
