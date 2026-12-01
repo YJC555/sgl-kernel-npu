@@ -434,13 +434,14 @@ private:
         const uint64_t ingress = IngressOffset(destinationServer, true);
         if (bytes != 0U) {
             auto *remote = (__gm__ uint8_t *)comm_.WindowIn(rank) + DispatchPayloadAddress(layout_, ingress);
-            if (destinationServer == 0U && dbgSend_ < 1U) {
+            if (dbgSend_ < info_.serverNum) {
                 const uint64_t baddr = reinterpret_cast<uint64_t>(batch);
                 const uint64_t raddr = reinterpret_cast<uint64_t>(remote);
-                DXLOG("[ln] dx saddr aiv=%u rank=%u pk=%u mem=%u b=%x.%x r=%x.%x\n",
-                      static_cast<uint32_t>(GetBlockIdx()), rank, packets, members,
+                DXLOG("[ln] dx saddr aiv=%u rank=%u d=%u pk=%u mem=%u b=%x.%x r=%x.%x ing=%x bytes=%u\n",
+                      static_cast<uint32_t>(GetBlockIdx()), rank, destinationServer, packets, members,
                       static_cast<uint32_t>(baddr >> 32U), static_cast<uint32_t>(baddr),
-                      static_cast<uint32_t>(raddr >> 32U), static_cast<uint32_t>(raddr));
+                      static_cast<uint32_t>(raddr >> 32U), static_cast<uint32_t>(raddr),
+                      static_cast<uint32_t>(ingress), static_cast<uint32_t>(bytes));
                 ++dbgSend_;
             }
             if (ChunkCount(packets) <= 1U) {
@@ -946,11 +947,21 @@ private:
             const uint64_t baddr = reinterpret_cast<uint64_t>(batch);
             const uint64_t maddr = reinterpret_cast<uint64_t>(batch + meta.memberMetaOffset);
             const uint32_t wrap = static_cast<uint32_t>(maddr) < static_cast<uint32_t>(baddr) ? 1U : 0U;
-            DXLOG("[ln] dx aaddr aiv=%u src=%u mmo=%u b=%x.%x m=%x.%x wrap=%u h=%d,%d,%d,%d mv=%d,%d,%d,%d\n",
+            // Page-overlap probe: `pbd` is the payload bytes this page actually
+            // needs, `nd` is the distance to the next source page. If nd < pbd the
+            // next page's header overwrites this page's memberMeta tail.
+            const uint32_t pbd =
+                static_cast<uint32_t>(DispatchBatchPayloadBytes(meta.packetCount, meta.memberCount, info_.recordStride));
+            const uint32_t nd = (sourceServer + 1U < info_.serverNum)
+                                    ? static_cast<uint32_t>(IngressOffset(sourceServer + 1U, false) -
+                                                            IngressOffset(sourceServer, false))
+                                    : 0U;
+            DXLOG("[ln] dx aaddr aiv=%u src=%u mmo=%u b=%x.%x m=%x.%x wrap=%u h=%d,%d,%d,%d mv=%d,%d,%d,%d "
+                  "pbd=%u nd=%u\n",
                   static_cast<uint32_t>(GetBlockIdx()), sourceServer, meta.memberMetaOffset,
                   static_cast<uint32_t>(baddr >> 32U), static_cast<uint32_t>(baddr),
                   static_cast<uint32_t>(maddr >> 32U), static_cast<uint32_t>(maddr), wrap, h0, h1, h2, h3, m0, m1, m2,
-                  m3);
+                  m3, pbd, nd);
             ++dbgProbe_;
         }
         for (uint32_t ordinal = packetBegin; ordinal < packetEnd; ++ordinal) {
