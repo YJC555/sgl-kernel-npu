@@ -434,6 +434,15 @@ private:
         const uint64_t ingress = IngressOffset(destinationServer, true);
         if (bytes != 0U) {
             auto *remote = (__gm__ uint8_t *)comm_.WindowIn(rank) + DispatchPayloadAddress(layout_, ingress);
+            if (destinationServer == 0U && dbgSend_ < 1U) {
+                const uint64_t baddr = reinterpret_cast<uint64_t>(batch);
+                const uint64_t raddr = reinterpret_cast<uint64_t>(remote);
+                DXLOG("[ln] dx saddr aiv=%u rank=%u pk=%u mem=%u b=%x.%x r=%x.%x\n",
+                      static_cast<uint32_t>(GetBlockIdx()), rank, packets, members,
+                      static_cast<uint32_t>(baddr >> 32U), static_cast<uint32_t>(baddr),
+                      static_cast<uint32_t>(raddr >> 32U), static_cast<uint32_t>(raddr));
+                ++dbgSend_;
+            }
             if (ChunkCount(packets) <= 1U) {
                 /* 单chunk，一次将数据全部写过去 */
                 WriteBatchRange(rank, remote, batch, static_cast<uint32_t>(bytes));
@@ -915,6 +924,35 @@ private:
                   meta.memberCount, meta.packetMetaOffset, meta.tokenRecordOffset, meta.memberMetaOffset);
             ++dbgPers_;
         }
+        // Address probe (once per source server): print the batch base, the
+        // address that memberMetaOffset resolves to, and the first words read at
+        // both batch+0 (header) and batch+memberMetaOffset. If the two word sets
+        // are identical the member load is aliasing the header base (address
+        // truncation or wrong base), not reading the member array the sender
+        // wrote. `wrap` is 1 when the 32-bit low half of the member address
+        // wrapped below the base, which indicates 32-bit address truncation.
+        if (packetBegin == 0U && dbgProbe_ < 2U) {
+            auto probe = copyUb_->template ReinterpretCast<int32_t>();
+            LoadPeerBytes(batch, sizeof(DispatchMemberMeta) * 2U);
+            const int32_t h0 = probe.GetValue(0);
+            const int32_t h1 = probe.GetValue(1);
+            const int32_t h2 = probe.GetValue(2);
+            const int32_t h3 = probe.GetValue(3);
+            LoadPeerBytes(batch + meta.memberMetaOffset, sizeof(DispatchMemberMeta) * 2U);
+            const int32_t m0 = probe.GetValue(0);
+            const int32_t m1 = probe.GetValue(1);
+            const int32_t m2 = probe.GetValue(2);
+            const int32_t m3 = probe.GetValue(3);
+            const uint64_t baddr = reinterpret_cast<uint64_t>(batch);
+            const uint64_t maddr = reinterpret_cast<uint64_t>(batch + meta.memberMetaOffset);
+            const uint32_t wrap = static_cast<uint32_t>(maddr) < static_cast<uint32_t>(baddr) ? 1U : 0U;
+            DXLOG("[ln] dx aaddr aiv=%u src=%u mmo=%u b=%x.%x m=%x.%x wrap=%u h=%d,%d,%d,%d mv=%d,%d,%d,%d\n",
+                  static_cast<uint32_t>(GetBlockIdx()), sourceServer, meta.memberMetaOffset,
+                  static_cast<uint32_t>(baddr >> 32U), static_cast<uint32_t>(baddr),
+                  static_cast<uint32_t>(maddr >> 32U), static_cast<uint32_t>(maddr), wrap, h0, h1, h2, h3, m0, m1, m2,
+                  m3);
+            ++dbgProbe_;
+        }
         for (uint32_t ordinal = packetBegin; ordinal < packetEnd; ++ordinal) {
             LoadPeerBytes(batch + meta.packetMetaOffset + ordinal * sizeof(DispatchPacketMeta),
                           sizeof(DispatchPacketMeta));
@@ -1137,6 +1175,8 @@ private:
     uint32_t dbgBad_{0};
     uint32_t dbgSlot_{0};
     uint32_t dbgPers_{0};
+    uint32_t dbgProbe_{0};
+    uint32_t dbgSend_{0};
 };
 }  // namespace
 
