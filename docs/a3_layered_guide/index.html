@@ -44,6 +44,7 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
   <a href="B-pipeline.html">04 · 本仓全链路</a>
   <a href="D-values-next.html">05 · 常量与后续</a>
   <a href="06-compare.html">06 · 实现对照</a>
+  <a href="07-call-trace.html">07 · 调用顺序与打点</a>
   <h3>快速跳转</h3>
   <a href="#terms">术语表</a>
   <a href="#arch">平台与目录对应</a>
@@ -62,6 +63,7 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
 <li><a href="A-changes.html">03 · 改了哪一行、为什么</a>：逐段代码说明“做什么 / 为什么这样设置 / 换别的为什么不行”</li>
 <li><a href="B-pipeline.html">04 · 本仓全链路</a>：这些代码在真实运行链路中的先后位置</li>
 <li><a href="D-values-next.html">05 · 常量与后续</a>：常量推导、验收判据、失败排查</li>
+<li><a href="07-call-trace.html">07 · 调用顺序与打点</a>：从一条命令到三个算子，每个函数归属哪一层、每条打点怎么算</li>
 </ol>
 </div>
 
@@ -104,6 +106,7 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
 <div class="card"><b><a href="B-pipeline.html">04 · 本仓全链路</a></b><div class="small">从 shell 到 kernel 的 120+ 步：脚本、Python 测试、aclnn、tiling、plan、notify、dispatch 三流水线、combine、校验。</div></div>
 <div class="card"><b><a href="D-values-next.html">05 · 常量与后续</a></b><div class="small">14400 / 800 / 922400 / 925344 等常量逐个推导；易误解点；验收判据与后续操作清单。</div></div>
 <div class="card"><b><a href="06-compare.html">06 · 实现对照</a></b><div class="small">按对标仓 A3 路线逐阶段对照本仓：哪些相同、为什么必须相同；哪些不同、差异与设计取舍。</div></div>
+<div class="card"><b><a href="07-call-trace.html">07 · 调用顺序与打点</a></b><div class="small">按真实调用顺序：两个 shell 脚本 → Python 测试 → Buffer/dispatch/combine → aclnn → tiling → 三个 kernel；全部 <code>[ln]</code>/<code>[ln-host]</code> 打点的函数归属、行号、字段计算与定位顺序。</div></div>
 </div>
 
 <h2 id="rules">严谨性约定</h2>
