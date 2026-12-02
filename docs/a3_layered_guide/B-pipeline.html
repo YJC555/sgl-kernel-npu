@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>B · 本仓全链路（A3 layered）</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+td.step{width:44px;text-align:right;color:var(--muted);font-family:ui-monospace,Consolas,monospace}
+td.who{width:110px}
+td.small{width:150px}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">汇报版</a>
+  <a href="A-changes.html">A · 改动总结</a>
+  <a href="B-pipeline.html">B · 本仓全链路</a>
+  <a href="C-reference.html">C · 对标仓实现</a>
+  <a href="D-values-next.html">D · 常量与后续</a>
+  <h3>本页跳转</h3>
+  <a href="#m0">M0 命令与两个节点</a>
+  <a href="#m1">M1 编译安装</a>
+  <a href="#m2">M2 启动脚本</a>
+  <a href="#m3">M3 Python 进程</a>
+  <a href="#m4">M4 Buffer 与通信域</a>
+  <a href="#m5">M5 dispatch 主机侧</a>
+  <a href="#m6">M6 notify 内核</a>
+  <a href="#m7">M7 dispatch 内核</a>
+  <a href="#m8">M8 combine 与校验</a>
+  <a href="#m9">M9 日志与判读</a>
+</nav>
+<main>
+<h1>B · 本仓全链路分步（A3 分层）</h1>
+<div class="sub">输入：<code>./scripts/rebuild_deepep.sh &amp;&amp; HCCL_SOCKET_IFNAME=enp196s0f0 RANK=0 RANK0_IP=61.47.19.68 NUM_TOKENS=64 HCCL_BUFFSIZE=2048 HCCL_LOGIC_SUPERPOD_ID=1 HCCL_OP_EXPANSION_MODE=AIV ./scripts/run_a3_layered.sh</code>（从节点把 <code>RANK=0</code> 换成 <code>RANK=1</code>，先启动从节点）</div>
+
+<div class="note">
+本页只描述 <b>本仓</b> <code>a5_layered</code> 分支上的实现（HEAD <code>3cd5754</code>）。每一步给出：执行方 / 输入 / 动作 / 产出 / 依赖与失败表现。标记规则见 <a href="index.html#rules">索引页严谨性约定</a>：<span class="tag t-ok">已证实</span> 有源码或日志证据；<span class="tag t-inf">推断</span> 由相邻证据推得；<span class="tag t-tbd">待验证</span> 依赖尚未执行的那一次运行。
+</div>
+
+<h2 id="m0">M0 两节点与命令时序（步骤 1–8）</h2>
+<table>
+<tr><th>#</th><th>执行方</th><th>输入</th><th>动作</th><th>产出</th><th>依赖 / 失败表现</th></tr>
+<tr><td class="step">1</td><td class="who">从节点 RANK=1</td><td>同一条命令，<code>RANK=1</code></td><td>先起从节点的 16 个进程，进入 HCCL 建链等待</td><td>从节点 16 个 rank 就绪，等待 root</td><td>root 未起时会阻塞在 HCCL 初始化；超时则 <code>[config]</code> 后无 <code>[ln-host]</code></td></tr>
+<tr><td class="step">2</td><td class="who">主节点 RANK=0</td><td><code>RANK=0 RANK0_IP=61.47.19.68</code></td><td>起主节点 16 个进程；<code>MASTER_ADDR=RANK0_IP</code> 供 torch 建组</td><td>32 个 rank 全部进入同一 EP 通信域</td><td>两节点 <code>RANK0_IP</code> 必须一致；不一致则 rank 判错、建链失败</td></tr>
+<tr><td class="step">3</td><td class="who">shell</td><td><code>rebuild_deepep.sh &amp;&amp; run_a3_layered.sh</code></td><td><code>&amp;&amp;</code> 保证先编译成功再运行；编译失败不会启动测试</td><td>顺序执行</td><td><code>set -euo pipefail</code>：build 失败即退出</td></tr>
+<tr><td class="step">4</td><td class="who">环境</td><td><code>HCCL_SOCKET_IFNAME=enp196s0f0</code></td><td>指定 HCCL 用的网卡（RoCE 承载口）</td><td>HCCL 在该网卡建立 QP</td><td>写错网卡名 → 建链超时或退化为其它口</td></tr>
+<tr><td class="step">5</td><td class="who">环境</td><td><code>HCCL_LOGIC_SUPERPOD_ID=1</code></td><td>声明两节点属于同一逻辑超节点，使分层窗口/拓扑成立</td><td>HCCL 按超节点语义注册窗口</td><td>缺失时分层拓扑判断可能不成立</td></tr>
+<tr><td class="step">6</td><td class="who">环境</td><td><code>HCCL_OP_EXPANSION_MODE=AIV</code></td><td>让 HCCL 以 AIV 引擎承载通信算子（AiRMA 上下文由此发布）</td><td><code>HcclOpResParam::aiRMAInfo</code> 可用</td><td>非 AIV 时 <code>CommAdapter::Init</code> 取到空表，所有 <code>PostRdmaSend</code> 返回 false</td></tr>
+<tr><td class="step">7</td><td class="who">环境</td><td><code>NUM_TOKENS=64</code>、<code>HCCL_BUFFSIZE=2048</code></td><td>设本轮 token 数与窗口大小（MB）</td><td>maxBs=64；窗口 2GB</td><td>窗口不足会断言 <code>The HCCL_BUFFSIZE is xxxMB, the min value should be ...</code></td></tr>
+<tr><td class="step">8</td><td class="who">环境</td><td><code>RANK</code>、<code>RANK0_IP</code></td><td>run 脚本读环境变量；<code>run_test_internode_a3.sh</code> 不再用 <code>hostname -I</code> 猜 rank</td><td>每节点知道自己 rank 与 root IP</td><td>未注入 <code>RANK</code> 且 IP 不匹配 → 两节点都判 rank1 或都判 rank0</td></tr>
+</table>
+
+<h2 id="m1">M1 编译与安装（步骤 9–22）</h2>
+<table>
+<tr><th>#</th><th>执行方</th><th>输入</th><th>动作</th><th>产出</th><th>依赖 / 失败表现</th></tr>
+<tr><td class="step">9</td><td class="who">rebuild 脚本</td><td>无参数</td><td><code>ROOT=</code> 仓库根；<code>cd "$ROOT"</code>；<code>PYTHON=python3</code></td><td>确定工作目录和解释器</td><td>不在仓库内执行会定位错根目录</td></tr>
+<tr><td class="step">10</td><td class="who">rebuild 脚本</td><td><code>getopts ":cdsh"</code></td><td>无参时 <code>DO_CLEAN=0</code>、<code>DEBUG=0</code>、<code>DO_INSTALL=1</code></td><td>增量编译 + 安装</td><td>传未知参数直接退出 1</td></tr>
+<tr><td class="step">11</td><td class="who">rebuild 脚本</td><td><code>SOC_VERSION</code> 未设</td><td>不传 SOC 版本，交给 <code>build.sh</code> 自动识别（A3 → 910_93）</td><td>目标 soc 正确</td><td>自动识别失败时算子按错误 soc 编译，运行期找不到 kernel</td></tr>
+<tr><td class="step">12</td><td class="who">rebuild 脚本</td><td><code>DO_CLEAN=0</code></td><td>不删 <code>build/ output/ csrc/deepep/ops/build_out</code></td><td>复用对象文件</td><td>改了头文件但依赖未更新时可能链接旧对象</td></tr>
+<tr><td class="step">13</td><td class="who">rebuild 脚本</td><td><code>find ... -name kernel_meta</code></td><td><b>无条件</b>删除 AscendC 的 <code>kernel_meta</code> 缓存</td><td>强制重编 kernel</td><td>不清会继续链接旧算子，源码改动“看不到效果”（本项目已踩过）</td></tr>
+<tr><td class="step">14</td><td class="who">rebuild 脚本</td><td><code>-a deepep</code></td><td>调用 <code>bash build.sh -a deepep</code></td><td>开始编译 deep_ep 及自定义算子</td><td>编译器/驱动版本不匹配时在此报错</td></tr>
+<tr><td class="step">15</td><td class="who">build.sh</td><td>源码树</td><td>编译 <code>csrc/deepep</code>：pybind、<code>deep_ep.cpp</code>、op_host tiling、op_kernel 三个 layered kernel</td><td><code>deep_ep_cpp*.so</code> + 算子 <code>.so</code></td><td>嵌套命名空间/宏错误会让 kernel 未被实例化</td></tr>
+<tr><td class="step">16</td><td class="who">build.sh</td><td><code>cam_moe_dispatch_normal_layered.cpp</code></td><td>AscendC 编译期展开模板，实例化 <code>CamMoeDispatchNormalLayered&lt;bf16&gt;</code></td><td>dispatch kernel 二进制</td><td>模板参数不匹配时运行期报 “kernel not found”</td></tr>
+<tr><td class="step">17</td><td class="who">build.sh</td><td><code>notify_dispatch_normal_layered.cpp</code></td><td>编译 notify kernel（tiling key 23 入口）</td><td>notify kernel 二进制</td><td>同上</td></tr>
+<tr><td class="step">18</td><td class="who">build.sh</td><td><code>cam_moe_combine_normal_layered.cpp</code></td><td>编译 combine kernel</td><td>combine kernel 二进制</td><td>同上</td></tr>
+<tr><td class="step">19</td><td class="who">build.sh</td><td>op_host 目录</td><td>编译 <code>cam_moe_dispatch_normal_layered.cpp</code> 等 OpDef 与 tiling</td><td>算子注册进 aclnn</td><td>OpDef 参数个数/类型与 kernel 不一致 → 运行期参数错位</td></tr>
+<tr><td class="step">20</td><td class="who">rebuild 脚本</td><td><code>output/deep_ep-*.whl</code></td><td>取最新 wheel</td><td>安装包路径</td><td>找不到 wheel → 打印 “编译可能失败” 并退出 1</td></tr>
+<tr><td class="step">21</td><td class="who">rebuild 脚本</td><td>wheel</td><td><code>pip install --force-reinstall --no-deps</code></td><td>覆盖当前环境里的 deep_ep</td><td>装到别的解释器 → 测试仍 import 旧 .so</td></tr>
+<tr><td class="step">22</td><td class="who">rebuild 脚本</td><td>site-packages</td><td>在 site-packages 根建 <code>deep_ep_cpp*.so</code> 软链；打印导入路径与 .so 时间戳</td><td>import 成功、时间戳为本次</td><td>时间戳不是本次 → 后续所有日志都来自旧二进制，结论无效</td></tr>
+</table>
+
+<h2 id="m2">M2 运行脚本（步骤 23–34）</h2>
+<table>
+<tr><th>#</th><th>执行方</th><th>输入</th><th>动作</th><th>产出</th><th>依赖 / 失败表现</th></tr>
+<tr><td class="step">23</td><td class="who">run 脚本</td><td><code>BASH_SOURCE</code></td><td><code>WORKDIR</code>=仓库根并 <code>cd</code></td><td>相对路径稳定</td><td>不在仓内执行会定位失败</td></tr>
+<tr><td class="step">24</td><td class="who">run 脚本</td><td><code>RANK0_IP</code></td><td>默认 61.47.19.68，可被环境覆盖</td><td>root IP</td><td>两节点不一致时建链失败</td></tr>
+<tr><td class="step">25</td><td class="who">run 脚本</td><td><code>logs/cann</code></td><td><code>mkdir -p</code>；<code>ASCEND_PROCESS_LOG_PATH</code> 指向它</td><td>CANN plog/device 日志落仓内</td><td>不设则日志散落，<code>last-trace.log</code> 抓不到</td></tr>
+<tr><td class="step">26</td><td class="who">run 脚本</td><td><code>ASCEND_GLOBAL_LOG_LEVEL=1</code></td><td>打开 INFO 级 device 日志</td><td>kernel <code>printf</code> 能落盘</td><td>级别 &gt;1 时 kernel printf 被丢弃，看不到 <code>[ln]</code></td></tr>
+<tr><td class="step">27</td><td class="who">run 脚本</td><td><code>ASCEND_SLOG_PRINT_TO_STDOUT=0</code></td><td>CANN host/GE 日志只落文件，不刷终端</td><td>终端只显示关键行</td><td>设为 1 会刷屏，但仍可用（<code>VERBOSE=1</code>）</td></tr>
+<tr><td class="step">28</td><td class="who">run 脚本</td><td><code>NUM_TOKENS=64</code></td><td>覆盖默认 1024；<code>HCCL_BUFFSIZE=2048</code> 覆盖默认 1024</td><td>本轮 64 token、2GB 窗口</td><td>窗口=1024MB 时大配置可能触发最小窗口断言</td></tr>
+<tr><td class="step">29</td><td class="who">run 脚本</td><td><code>DEEPEP_NORMAL_LONG_SEQ_ROUND=1</code></td><td>设 1 轮；<code>PER_ROUND_TOKENS=NUM_TOKENS=64</code></td><td><code>max_bs = round*per_round_tokens = 64</code></td><td>残留旧值（如 32）会触发 <code>num_tokens &lt;= ROUND*PER_ROUND_TOKENS</code> 断言</td></tr>
+<tr><td class="step">30</td><td class="who">run 脚本</td><td><code>KEEP_LONG_SEQ_ENV=1</code></td><td>告诉下层脚本不要 unset 这两个变量</td><td>长序列配置生效</td><td>不设则下层清掉，窗口按默认 8192/轮构造，显存暴涨</td></tr>
+<tr><td class="step">31</td><td class="who">run 脚本</td><td>参数扫描</td><td>未显式传 <code>--num-tokens</code> 时补 <code>--num-tokens 64</code></td><td>Python 收到 token 数</td><td>已传则不重复添加</td></tr>
+<tr><td class="step">32</td><td class="who">run 脚本</td><td>时间戳</td><td>生成 <code>logs/a3-&lt;stamp&gt;-rankN.log</code></td><td>完整输出文件</td><td>磁盘满/无权限 → 后续无日志</td></tr>
+<tr><td class="step">33</td><td class="who">run 脚本</td><td><code>run_test_internode_a3.sh</code></td><td>后台启动，<code>&gt; LOG 2&gt;&amp;1 &amp;</code>，记录 pid</td><td>测试进程与日志</td><td>测试进程崩溃时 shell 仍继续，需要看退出码</td></tr>
+<tr><td class="step">34</td><td class="who">run 脚本</td><td><code>tail -f | grep</code></td><td>实时回显 <code>[ln]</code>/<code>[ln-host]</code>/<code>[config]</code>/ERROR 等；结束后汇总 <code>logs/last-trace.log</code>（尾 200 行）</td><td>终端与汇总文件</td><td>grep 不到时提示去查 <code>MTE_ERR|FIX_ERR|aicore error|trap</code></td></tr>
+</table>
+
+<h2 id="m3">M3 测试脚本与 Python 进程（步骤 35–46）</h2>
+<table>
+<tr><th>#</th><th>执行方</th><th>输入</th><th>动作</th><th>产出</th><th>依赖 / 失败表现</th></tr>
+<tr><td class="step">35</td><td class="who">run_test 脚本</td><td>参数</td><td>解析 <code>--hccl-buffer</code>，其余透传给 Python</td><td>python 参数数组</td><td>未知参数原样传给 Python，可能 argparse 报错</td></tr>
+<tr><td class="step">36</td><td class="who">run_test 脚本</td><td>环境</td><td><code>WORLD_SIZE=2</code>（节点数，不是进程数）</td><td>总 rank = 2×16</td><td>误设为总卡数会让测试算错拓扑</td></tr>
+<tr><td class="step">37</td><td class="who">run_test 脚本</td><td><code>HCCL_BUFFSIZE</code></td><td>导出给 Python 与 <code>DEEPEP_HCCL_BUFFSIZE</code></td><td>窗口 2048MB</td><td>不足时 HCCL 断言最小窗口</td></tr>
+<tr><td class="step">38</td><td class="who">run_test 脚本</td><td>环境</td><td><code>HCCL_INTRA_PCIE_ENABLE=0</code>、<code>HCCL_INTRA_ROCE_ENABLE=1</code></td><td>关 A2 的 PCIe 分层、开 RoCE 跨节点</td><td>开 PCIe 会走 A2 路径，A3 分层不成立</td></tr>
+<tr><td class="step">39</td><td class="who">run_test 脚本</td><td>环境</td><td><code>DEEPEp_BAREMETAL=1</code></td><td>跳过 K8s 主节点发现</td><td>非裸机环境需另配</td></tr>
+<tr><td class="step">40</td><td class="who">run_test 脚本</td><td>环境</td><td><code>DEEPEP_LAYERED_RANKS_PER_SERVER=16</code>、<code>DEEPEP_LAYERED_PROTOCAL=roce</code></td><td>C++ 侧 <code>layered_mode=true</code></td><td>不设则走 HCCL 全互联老路径</td></tr>
+<tr><td class="step">41</td><td class="who">run_test 脚本</td><td><code>KEEP_LONG_SEQ_ENV=1</code></td><td>保留外部 ROUND/PER_ROUND_TOKENS，不 unset</td><td>64 token 配置有效</td><td>被 unset 后窗口按默认构造</td></tr>
+<tr><td class="step">42</td><td class="who">run_test 脚本</td><td><code>RANK0_IP</code></td><td><code>MASTER_ADDR=RANK0_IP</code></td><td>torch 建组地址</td><td>错误则 <code>init_process_group</code> 超时</td></tr>
+<tr><td class="step">43</td><td class="who">run_test 脚本</td><td><code>RANK</code></td><td>有环境变量直接用；否则按 <code>hostname -I</code> 与 root 比对推断</td><td>本节点 rank</td><td>多网卡时 IP 可能不是 root 口，推断错</td></tr>
+<tr><td class="step">44</td><td class="who">run_test 脚本</td><td>参数</td><td><code>python test_internode_a3.py --num-processes 16 ...</code></td><td>单节点 16 进程</td><td>--num-processes 与物理卡数不一致会绑卡失败</td></tr>
+<tr><td class="step">45</td><td class="who">Python 测试</td><td><code>init_dist</code></td><td>每进程设 device、<code>torch.distributed.init_process_group</code>（gloo/nccl 风格后端）</td><td>全局 32 个 rank 互联</td><td>端口占用/防火墙 → 建组失败</td></tr>
+<tr><td class="step">46</td><td class="who">Python 测试</td><td><code>test_loop</code></td><td>断言 <code>num_local_ranks == A3_LOCAL_RANKS(16)</code>、<code>num_ranks == 16*2</code>；构造 x/topk 随机数据</td><td>每 rank 一份 [64,7168] bf16 与 [64,8] topk</td><td>拓扑不符直接 assert，不会进 kernel</td></tr>
+</table>
+
+<h2 id="m4">M4 Buffer 构造与通信域（步骤 47–58）</h2>
+<table>
+<tr><th>#</th><th>执行方</th><th>输入</th><th>动作</th><th>产出</th><th>依赖 / 失败表现</th></tr>
+<tr><td class="step">47</td><td class="who">Python</td><td><code>deep_ep.Buffer(...)</code></td><td>传 rank、num_ranks、nvl/rdma 字节数、low_latency 标志等</td><td>进入 C++ 构造</td><td>参数类型错误在 pybind 层报错</td></tr>
+<tr><td class="step">48</td><td class="who">C++ Buffer</td><td><code>DEEPEP_LAYERED_RANKS_PER_SERVER</code></td><td><code>layered_topology(rank,num_ranks)</code> 算 <code>num_nvl_ranks=16</code>、<code>num_rdma_ranks=2</code></td><td>分层拓扑</td><td>变量缺失 → 保持老路径</td></tr>
+<tr><td class="step">49</td><td class="who">C++ Buffer</td><td><code>GetLayeredProtocol</code></td><td>A3 只允许 <code>roce</code>，否则断言</td><td><code>CAM_MOE_LAYERED_PROTOCOL_ROCE</code></td><td>设 uboe → 断言 “A3 layered communication only supports roce”</td></tr>
+<tr><td class="step">50</td><td class="who">C++ Buffer</td><td><code>layered_mode=true</code></td><td>向 HCCL 查询/创建 <code>moe_all_to_all_group</code> 通信域</td><td>HCCL comm</td><td>组名拿不到 → 断言无法绑定 AIV 引擎上下文</td></tr>
+<tr><td class="step">51</td><td class="who">HCCL</td><td><code>HCCL_OP_EXPANSION_MODE=AIV</code></td><td>按 AIV 引擎建立通信上下文，注册对称窗口，发布 QP/SQ/rkey 表</td><td><code>HcclOpResParam::aiRMAInfo</code></td><td>上下文中 <code>aiRMAInfo=0</code> → 所有发送在 kernel 里返回 false</td></tr>
+<tr><td class="step">52</td><td class="who">C++ Buffer</td><td><code>__DAV_C310__</code> 未定义（A3）</td><td>不创建 <code>LayeredCommContextManager</code>；<code>layered_context</code> 用 <code>at::empty({1})</code> 占位</td><td>aclnn 参数位有合法张量</td><td>把 A3 当 A5 走 hcomm 路径会缺 so/接口</td></tr>
+<tr><td class="step">53</td><td class="who">C++ Buffer</td><td>nvl/rdma 字节数</td><td>分配 NVLink/ RDMA 通信缓冲</td><td>窗口基址</td><td>显存不足 → OOM</td></tr>
+<tr><td class="step">54</td><td class="who">Python 测试</td><td>topk_idx</td><td>生成 [64,8]、取值 <code>[0, num_experts)</code>；<code>num_local_experts = num_experts/32</code></td><td>路由输入</td><td>越界 expert → notify 的段保护会报 <code>s14 bad</code></td></tr>
+<tr><td class="step">55</td><td class="who">Python 测试</td><td>topk_weights</td><td>float32 [64,8]，随机或归一化</td><td>权重输入</td><td>dtype 非 float 会被 C++ 断言</td></tr>
+<tr><td class="step">56</td><td class="who">Python 测试</td><td>num_tokens_per_rank 等</td><td>构造 dispatch 参数并调用 <code>buffer.dispatch</code></td><td>进入 C++ dispatch</td><td>缺失参数由默认值补齐</td></tr>
+<tr><td class="step">57</td><td class="who">C++ dispatch</td><td>x 形状</td><td>校验 <code>num_tokens == topk_weights.size(0)</code>、dtype 为 bf16/fp16、layered 不支持量化</td><td>断言通过</td><td>量化输入 → 直接断言退出</td></tr>
+<tr><td class="step">58</td><td class="who">C++ dispatch</td><td><code>round=1</code>, <code>per_round_tokens=64</code></td><td><code>max_bs=64</code>、<code>slots_per_server=64</code></td><td>本轮容量</td><td>与窗口常量推导一致，见 <a href="D-values-next.html">D 页</a></td></tr>
+</table>
+
+<h2 id="m5">M5 dispatch 主机侧：先 notify 再 dispatch（步骤 59–72）</h2>
+<table>
+<tr><th>#</th><th>执行方</th><th>输入</th><th>动作</th><th>产出</th><th>依赖 / 失败表现</th></tr>
+<tr><td class="step">59</td><td class="who">C++ dispatch</td><td><code>layered_context</code></td><td>确保定义（A3 为占位张量）</td><td>非空指针</td><td>未定义在 A5 会断言；A3 自动补</td></tr>
+<tr><td class="step">60</td><td class="who">C++ dispatch</td><td><code>layered_plan_layout(64,8,experts,32,2,64)</code></td><td>计算 plan 各段偏移与总长度</td><td><code>plan</code> 张量 [total] int32</td><td>布局常量错误会导致后续越界</td></tr>
+<tr><td class="step">61</td><td class="who">C++ dispatch</td><td><code>num_local_experts</code></td><td>分配 <code>recv_tokens_per_expert_i32</code>、<code>expert_total</code></td><td>notify 的输出缓冲</td><td>大小不符 → 写越界</td></tr>
+<tr><td class="step">62</td><td class="who">C++ dispatch</td><td><code>++layered_epoch</code></td><td>轮次自增，供 kernel 的 epoch/phase flag 使用</td><td>新 epoch</td><td>不复位旧 flag 会误判为已完成</td></tr>
+<tr><td class="step">63</td><td class="who">C++ dispatch</td><td>stderr</td><td>打印 <code>[ln-host] launch notify rank=... epoch=... ctx=...</code></td><td>主机侧“已下发”证据</td><td>没有该行 → op 根本没下发</td></tr>
+<tr><td class="step">64</td><td class="who">aclnn</td><td><code>EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered,...)</code></td><td>校验参数 → 取 OpDef → 调 tiling → 下发 kernel</td><td>notify kernel 启动</td><td>参数个数错位会在 aclnn 校验或 kernel 里 UB 越界</td></tr>
+<tr><td class="step">65</td><td class="who">notify tiling</td><td>属性（ep_world_size=32、rank、ranks_per_server=16、moe_expert_num、max_bs=64）</td><td>计算 aivNum（本配置实测 40）、各 scratch 段大小、tiling key 23</td><td>tiling data</td><td>tiling key 不匹配会打印 “tiling key 23 entered” 缺失</td></tr>
+<tr><td class="step">66</td><td class="who">notify kernel Init</td><td>tiling、GM 指针</td><td>解析 info、plan、recv 指针；<code>comm_.Init</code> 取 <code>context_-&gt;aiRMAInfo</code>；打印 <code>init rank=... aiv=... bs=... k=... h=...</code></td><td>内核就绪</td><td><code>ctx raw=0</code> 或 <code>aiRma=0</code> → 通信不可用</td></tr>
+<tr><td class="step">67</td><td class="who">notify Process</td><td>topk_idx</td><td>Stage1–5：清 plan、初始化 header、按 topk 建本地路由、合并各 AIV 计数、按 server 规划 payload 偏移</td><td>packet/member 计划雏形</td><td>topk 非法时在路由段被 <code>s14 bad</code> 拦下</td></tr>
+<tr><td class="step">68</td><td class="who">notify Process</td><td>window</td><td>Stage6：<code>PublishCountControls</code>，向同号 proxy 发计数控制</td><td>对端知道将收到多少</td><td>flag 写失败 → 对端永远等</td></tr>
+<tr><td class="step">69</td><td class="who">notify Process</td><td>server 内窗口</td><td>Stage7–8：<code>AggregateServerCounts</code>（HCCS 本地重排转发）、<code>ApplyProxyAggregatesToOwner</code>（等数据到达、按专家重排、记录 recv_x 行号）</td><td>owner 侧行基址</td><td>行号越界 → <code>s14 base/bad</code></td></tr>
+<tr><td class="step">70</td><td class="who">notify Process</td><td>行基址</td><td>Stage9–11：<code>FanoutBaseAckSlicesToProxies</code> → <code>WaitAllBaseAckSlices</code> → <code>AssembleBaseAcksAtProxies</code></td><td>proxy 收齐本 server 行基址</td><td>缺片 → 等待超时/挂起</td></tr>
+<tr><td class="step">71</td><td class="who">notify Process</td><td>proxy 行基址</td><td>Stage12–13：<code>PublishBaseAcksFromProxies</code> 用 RDMA 直接回源；<code>ApplyAllReturnedRowBases</code> 回填每个 member 的行号</td><td>plan 中 memberDesc 行号完整</td><td>RDMA 失败 → 源端 member 行号保持无效</td></tr>
+<tr><td class="step">72</td><td class="who">notify → host</td><td><code>expert_total</code></td><td>Stage14 完成；host <code>.to(kCPU)</code> 读回总行数</td><td><code>actual_total</code>、<code>recv_rows=max(actual,1)</code></td><td>负值直接断言；0 时按 1 行分配</td></tr>
+</table>
+
+<h2 id="m6">M6 notify 的 14 个阶段（步骤 73–86）</h2>
+<table>
+<tr><th>#</th><th>阶段函数</th><th>输入</th><th>动作</th><th>产出</th><th>失败表现</th></tr>
+<tr><td class="step">73</td><td><code>Cleanup</code></td><td>plan、私有计数片</td><td>清零普通元数据与各 AIV 私有 scratch</td><td>干净的 plan</td><td>残留旧值 → 计数翻倍</td></tr>
+<tr><td class="step">74</td><td><code>InitPlanHeader</code></td><td>tiling</td><td>AIV0 写 magic/version/worldSize/rank/ranksPerServer/epoch/hidden/bs/maxBs/k 等</td><td>PlanHeader</td><td>combine 校验 header 失败会拒绝执行</td></tr>
+<tr><td class="step">75</td><td><code>BuildLocalRoutePlanParallel</code></td><td>topk_idx</td><td>按 token 区间分核，统计每 token 的目标 server 与成员</td><td>每 AIV 局部计数</td><td>expert 越界在此被标记</td></tr>
+<tr><td class="step">76</td><td><code>ReduceLocalCounts</code></td><td>局部计数</td><td>跨 AIV 合并</td><td>全局 packet/member 计数</td><td>合并遗漏 → 少发 token</td></tr>
+<tr><td class="step">77</td><td><code>PlanOutboundPayloads</code></td><td>计数</td><td>按目标 server 计算 outbound 重排偏移与大小</td><td>packetCount/dispatchMemberCount</td><td>偏移错位 → 落地页覆盖</td></tr>
+<tr><td class="step">78</td><td><code>PublishCountControls</code></td><td>server 计数</td><td>向同号 proxy 卡发送计数控制字</td><td>对端 ingress 预期</td><td>对端等待超时</td></tr>
+<tr><td class="step">79</td><td><code>AggregateServerCounts</code></td><td>本 rank 计数</td><td>server 内重排并转发给其他 rank（HCCS 本地写）</td><td>每 rank 的全局计数</td><td>本地写未同步 → 读到旧值</td></tr>
+<tr><td class="step">80</td><td><code>ApplyProxyAggregatesToOwner</code></td><td>到达数据</td><td>等数据到、按专家重排、写 recv_x 行基址</td><td>owner 行基址</td><td>行号越界 → 507035 风险点</td></tr>
+<tr><td class="step">81</td><td><code>FanoutBaseAckSlicesToProxies</code></td><td>行基址</td><td>切片分发给本 server 各 proxy</td><td>proxy 收到分片</td><td>分片丢失 → 后续等待</td></tr>
+<tr><td class="step">82</td><td><code>WaitAllBaseAckSlices</code></td><td>分片</td><td>等本地 rank 收齐</td><td>完整基址集</td><td>缺片挂起</td></tr>
+<tr><td class="step">83</td><td><code>AssembleBaseAcksAtProxies</code></td><td>inbuffer</td><td>搬到 outbuffer</td><td>可发送的基址包</td><td>拷贝越界 → trap</td></tr>
+<tr><td class="step">84</td><td><code>PublishBaseAcksFromProxies</code></td><td>outbuffer</td><td>直接 RDMA 发回源（无需重排）</td><td>源端收到行基址</td><td>RDMA 失败 → 源端 member 无行号</td></tr>
+<tr><td class="step">85</td><td><code>ApplyAllReturnedRowBases</code></td><td>回传基址</td><td>回填每个 member 的 expertRow</td><td>完整 memberDesc</td><td>未回填 → dispatch 消费时 badrow</td></tr>
+<tr><td class="step">86</td><td><code>StageBoundary(14)</code></td><td>—</td><td>标记接收计划完成，host 可读 expert_total</td><td>notify 结束</td><td>卡在 14 之前 → host 挂起</td></tr>
+</table>
+
+<h2 id="m7">M7 dispatch 内核：三流水线（步骤 87–112）</h2>
+<table>
+<tr><th>#</th><th>执行方</th><th>输入</th><th>动作</th><th>产出</th><th>依赖 / 失败表现</th></tr>
+<tr><td class="step">87</td><td class="who">host</td><td><code>recv_rows</code></td><td>分配 <code>recv_x[recv_rows,7168]</code>、<code>recv_topk_idx_i32</code> 填 <code>INVALID_SLOT</code>、<code>recv_topk_weights</code> 置 0</td><td>输出缓冲</td><td>缓冲小于实际行数 → 写越界</td></tr>
+<tr><td class="step">88</td><td class="who">host</td><td>plan</td><td><code>EXEC_NPU_CMD(aclnnCamMoeDispatchNormalLayered,...)</code></td><td>dispatch kernel 启动</td><td>plan 被 notify 覆盖前不可复用</td></tr>
+<tr><td class="step">89</td><td class="who">kernel Init</td><td>plan header</td><td>读 epoch、layout、专家数；<code>comm_.Init</code>；<code>localOut_=WindowOut(self)</code>；打印 <code>dx boot</code> 与 <code>dx geom</code></td><td>内核就绪</td><td><code>pay/i0/i1/s0/s1</code> 为 0 → 布局未初始化</td></tr>
+<tr><td class="step">90</td><td class="who">kernel</td><td>plan</td><td><code>BuildBatchMeta</code>：按 server 分核，在每个目标 server 的 batch 头写 32B（packets/members/各段偏移）</td><td>32B DispatchBatchMeta</td><td>写错偏移 → 落地页解析错位</td></tr>
+<tr><td class="step">91</td><td class="who">kernel</td><td>—</td><td><code>SyncAll&lt;true&gt;</code>，打印 <code>dx s1</code></td><td>全部 AIV 到达</td><td>某核 trap 会卡住整组</td></tr>
+<tr><td class="step">92</td><td class="who">kernel</td><td>源 token</td><td><code>BuildRecordsParallel</code>：按 [server][slot] 均分，逐 packet 写 PacketMeta（token/memberBegin/count）、TokenRecord（x 拷贝 + k 组 expert/weight）、MemberMeta</td><td>本地 out 窗口中的完整 batch</td><td>memberCount≤0 的 packet 直接跳过</td></tr>
+<tr><td class="step">93</td><td class="who">kernel</td><td>scratch</td><td><code>InitPipelineScratch</code>：清每核发送进度、接收进度、rank 消费进度</td><td>全 0 状态</td><td>未清 → 误判已完成</td></tr>
+<tr><td class="step">94</td><td class="who">kernel</td><td>—</td><td><code>SyncAll</code>，打印 <code>dx s2</code></td><td>记录与 scratch 就绪</td><td>同上</td></tr>
+<tr><td class="step">95</td><td class="who">kernel</td><td>plan</td><td><code>DumpPlanValues</code>：打印 <code>planv pc=... mc=... pd0=... md0=...</code></td><td>计划快照</td><td><code>pc=0</code> 表示本 server 无包</td></tr>
+<tr><td class="step">96</td><td class="who">kernel</td><td>batch</td><td><code>DumpSendBatches</code>：打印 <code>bchk d=... pk=... mem=... mv=... ms=... mx=...</code></td><td>发送前 staging 校验和</td><td>探针限制前 6 条/核</td></tr>
+<tr><td class="step">97</td><td class="who">kernel</td><td>aivNum=40</td><td><code>DedicatedRoles()</code>：40 ≥ 2×2+16=20 → 专职角色；4 个收发核 + 36 个 owner 核</td><td>角色划分</td><td>核不足时退化为按核轮转，性能下降但逻辑仍成立</td></tr>
+<tr><td class="step">98</td><td class="who">发送核 server</td><td>本 batch</td><td><code>TrySendServer</code> 进度 0：<code>SendMetadata</code>。多 chunk 时先发 [头+PacketMeta]，再发 [MemberMeta]；单 chunk 一次全发</td><td>对端 ingress 有元数据</td><td>发前 <code>cacheWriteThrough(batch,bytes)</code>（现版本）</td></tr>
+<tr><td class="step">99</td><td class="who">发送核</td><td>目标 rank</td><td><code>rank = dstServer*16 + rankInServer</code>（同号 proxy）。<code>WriteBatchRange</code>：<code>rank==epRankId</code> 走 <code>CopyPeerBytes</code>（HCCS 本地窗口直写）；否则 <code>PostRdmaSend</code>（跨机 RDMA over RoCE）</td><td>数据落到对端 WindowIn</td><td>RDMA 返回 false → 目标地址/上下文非法</td></tr>
+<tr><td class="step">100</td><td class="who">发送核</td><td>—</td><td><code>PublishDispatchReady</code> 写 <code>DISPATCH_DATA_READY</code>；之后每 chunk 写 <code>DISPATCH_CHUNK_READY</code></td><td>接收侧可推进</td><td>flag 必须与 payload 分开写（本仓已如此）</td></tr>
+<tr><td class="step">101</td><td class="who">接收核</td><td>源 server</td><td><code>TryReceiveSource</code>：轮询 <code>DISPATCH_DATA_READY</code>/<code>CHUNK_READY</code>，按 chunk 把 record 从 WindowIn 读到本地</td><td>本地收到完整 batch</td><td>轮询不到 → 悬挂；<code>rmem</code> 显示 member 段错值即 507035 前兆</td></tr>
+<tr><td class="step">102</td><td class="who">接收核</td><td>batch</td><td>打印 <code>ihdr/rmem/snap</code>；校验 member 段（<code>mv=...</code>、<code>ms/mx</code>、<code>pre/post</code>）</td><td>可判读的到达证据</td><td><code>snap pre!=post</code> 表示消费期间页还在变</td></tr>
+<tr><td class="step">103</td><td class="who">接收核</td><td>元数据</td><td><code>PersistReverseBatch</code> 把反向 batch 落本地；<code>aaddr</code> 校验页地址算术（<code>wrap=0 ov=0 nd==pbd</code>）</td><td>每 owner 的偏移表</td><td>地址回绕/重叠 → 覆盖</td></tr>
+<tr><td class="step">104</td><td class="who">接收核</td><td>owner 表</td><td><code>FanoutMetadataForOwnerGroup</code>：把 PacketMeta/MemberMeta 按 owner 扇出到本 server 各 rank 的窗口（HCCS 本地写），打印 <code>fchk</code></td><td>owner 拿到自己那份</td><td>扇出偏移错 → owner 读到批次头</td></tr>
+<tr><td class="step">105</td><td class="who">owner 核</td><td>元数据</td><td><code>TryConsumeOwner</code> 轮询 <code>DISPATCH_OWNER_READY</code>，按 worker 分片消费</td><td>开始写输出</td><td>等不到 → 悬挂</td></tr>
+<tr><td class="step">106</td><td class="who">owner 核</td><td>memberDesc</td><td><code>ConsumeMetadataPacket</code>：逐 member 校验 <code>expertId</code> 在 <code>[expStart,expEnd)</code>、<code>memberBegin+count ≤ k</code>；<code>badmc/badexp</code> 打印并跳过非法项</td><td>合法 member 列表</td><td>非法 member 若继续用 → <code>compactRows[16]</code> 越界（507035 放大机制）</td></tr>
+<tr><td class="step">107</td><td class="who">owner 核</td><td>行号</td><td>行号 = <code>localExpertOffset[expert] + expertRow</code>；<code>CollectLocalPacketMembers</code> 汇总 <code>compactRows</code>，校验 &lt; maxBs*k</td><td>输出行集合</td><td>越界 → <code>badrow</code></td></tr>
+<tr><td class="step">108</td><td class="who">owner 核</td><td>record</td><td><code>CopyPacketPayloadToRows</code>：把 record 的 x 拷到 <code>recv_x[row]</code>；<code>CopyPacketTopkRouteToRows</code>：写 <code>recv_topk_idx/weights</code></td><td>紧凑输出</td><td>记录 stride 错 → 输出整体错位</td></tr>
+<tr><td class="step">109</td><td class="who">owner 核</td><td>完成</td><td>写 <code>DISPATCH_OWNER_DONE</code> / <code>DISPATCH_REVERSE_DONE</code></td><td>接收侧可回收</td><td>漏写 → 对端 REUSABLE 等不到</td></tr>
+<tr><td class="step">110</td><td class="who">发送核</td><td>REUSABLE</td><td><code>TrySendServer</code> 后半段：本 server 全部 owner 消费完 → 向对端发 <code>DISPATCH_REUSABLE</code>；收到对端 REUSABLE 置 OUTBOUND_ACK</td><td>双 ACK 完成</td><td>单边 ACK → 发送核不退出</td></tr>
+<tr><td class="step">111</td><td class="who">kernel</td><td>—</td><td><code>SyncAll</code>，<code>dx s3</code>；<code>DrainOutbound</code> 每 server 由发送核 <code>comm_.Drain</code> 等 WQE 完成；<code>SyncAll</code></td><td>RDMA 全部落地</td><td>不 Drain 就退出 → 下一轮窗口被改</td></tr>
+<tr><td class="step">112</td><td class="who">kernel</td><td>—</td><td>打印 <code>dx s4</code>，kernel 结束</td><td>dispatch 完成</td><td>最后一行缺失 → 卡在 s3/s4 之间</td></tr>
+</table>
+
+<h2 id="m8">M8 combine 与校验（步骤 113–124）</h2>
+<table>
+<tr><th>#</th><th>执行方</th><th>输入</th><th>动作</th><th>产出</th><th>依赖 / 失败表现</th></tr>
+<tr><td class="step">113</td><td class="who">Python</td><td><code>buffer.combine</code></td><td>传 <code>recv_x</code>、<code>handle</code>（含 plan 视图）、topk_weights</td><td>进入 C++ combine</td><td>handle 非本次 dispatch 的 plan → 断言</td></tr>
+<tr><td class="step">114</td><td class="who">C++ combine</td><td>handle marker</td><td>校验 <code>expand_scales</code> 单元素等于 <code>0x4C48444C</code>（"LHDL"）</td><td>确认 layered handle</td><td>普通 handle → 断言 “requires a layered dispatch handle”</td></tr>
+<tr><td class="step">115</td><td class="who">C++ combine</td><td>plan header</td><td>校验 magic/version/worldSize/rank/ranksPerServer 与当前 Buffer 一致</td><td>拓扑一致</td><td>不一致 → 断言 “layered plan topology differs”</td></tr>
+<tr><td class="step">116</td><td class="who">C++ combine</td><td><code>countOuter</code></td><td>求和得到 <code>expected_rows</code>；断言 <code>x.size(0)==max(expected_rows,1)</code></td><td>行数对齐</td><td>专家输出行数不符 → 断言</td></tr>
+<tr><td class="step">117</td><td class="who">C++ combine</td><td>—</td><td>分配 <code>combined_x[bs,hidden]</code>；<code>invocation_id=++layered_combine_epoch</code>；下发 <code>aclnnCamMoeCombineNormalLayered</code></td><td>combine kernel 启动</td><td>窗口容量非法 → 断言</td></tr>
+<tr><td class="step">118</td><td class="who">combine Init</td><td>plan</td><td>构造 combine layout、<code>in_=WindowIn(self)</code>、<code>outWindow_=WindowOut(self)</code>；打印 <code>cx boot</code></td><td>内核就绪</td><td>—</td></tr>
+<tr><td class="step">119</td><td class="who">combine</td><td>专家输出</td><td><code>StageOwnerRowsAndBases</code>：把 token 搬到本地通信窗口并构造专家偏移；<code>SyncAll</code>，<code>cx c1</code></td><td>owner 行基址</td><td>行偏移错 → 求和错位</td></tr>
+<tr><td class="step">120</td><td class="who">combine</td><td>基址</td><td><code>FanoutExpertBases</code> 发给本地其他 rank；<code>SyncAll</code>，<code>cx c2</code></td><td>全 server 一致</td><td>—</td></tr>
+<tr><td class="step">121</td><td class="who">combine</td><td>—</td><td>AIV0 执行 owner/server 两级 ready 屏障；<code>SyncAll</code>，<code>cx c3</code></td><td>可发送</td><td>单边 ready → 挂起</td></tr>
+<tr><td class="step">122</td><td class="who">combine</td><td>partial</td><td><code>RunPartialPipeline</code> 发送 + 接收；<code>cx c4</code>；<code>PublishOwnerConsumed</code>；<code>WaitSourcePartials</code>；<code>cx c5</code></td><td>所有 server 的 partial 到齐</td><td>缺 partial → 悬挂</td></tr>
+<tr><td class="step">123</td><td class="who">combine</td><td>partials</td><td><code>FinalizeOutput</code>：对每个源 token 跨目标 server 求和，写 <code>combined_x</code>；<code>SyncAll</code>，<code>cx c6</code></td><td>combine 结果</td><td>求和遗漏 → diff 超阈值</td></tr>
+<tr><td class="step">124</td><td class="who">combine</td><td>—</td><td><code>PublishSourceConsumed</code> / <code>WaitConsumed</code> / <code>DrainOutbound</code>；<code>cx c7</code></td><td>窗口可复用</td><td>—</td></tr>
+</table>
+
+<h3>正确性判定（测试脚本内）</h3>
+<table>
+<tr><th>#</th><th>检查项</th><th>期望</th><th>实现位置</th></tr>
+<tr><td class="step">125</td><td>专家收 token 数</td><td><code>local_expert_token_list == recv_num_tokens_per_expert_list</code></td><td><code>test_internode_a3.py</code> test_correctness 第 479–491 行（断言在第 485 行）</td></tr>
+<tr><td class="step">126</td><td>combine 数值</td><td><code>diff &lt; get_diff_threshold("bf16")</code>，与 <code>ref_x * sum(weights)</code> 比较</td><td>同文件第 502–515 行（断言在第 515 行）</td></tr>
+<tr><td class="step">127</td><td>日志</td><td>每 rank 打印 <code>[correctness] passed</code></td><td>同文件末尾</td></tr>
+</table>
+
+<h2 id="m9">M9 日志判读与失败定位</h2>
+<table>
+<tr><th>日志行</th><th>含义</th><th>正常值示例（本配置）</th><th>异常指向</th></tr>
+<tr><td><code>[config] HCCL_BUFFSIZE=2048MB</code></td><td>下层脚本窗口设置</td><td>2048</td><td>缺失说明没进 run_test 脚本</td></tr>
+<tr><td><code>[ln-host] launch notify rank=..</code></td><td>主机侧已下发 notify</td><td>每 rank 一条</td><td>无 → op 未下发</td></tr>
+<tr><td><code>[ln] init ...</code></td><td>notify 上下文与参数</td><td><code>aiv=40 bs=64 k=8 h=7168</code></td><td><code>aiRma=0</code> → 通信表未发布</td></tr>
+<tr><td><code>[ln] stage N</code></td><td>notify 阶段推进</td><td>1→14 递增</td><td>停在某阶段 → 该阶段等待</td></tr>
+<tr><td><code>[ln] dx geom</code></td><td>dispatch 布局常量</td><td><code>rs=14400 rnd=1 winB=...</code></td><td>rs 不是 14400 → h/k 配置不符</td></tr>
+<tr><td><code>[ln] dx planv</code></td><td>计划计数</td><td><code>pc=64,64 mc=244,268</code></td><td>pc/mc 与预期差 → notify 计划错</td></tr>
+<tr><td><code>[ln] dx bchk</code></td><td>发送前 staging 校验</td><td><code>ms==mx</code>（同批同内容）</td><td><code>mv</code> 全 0 → 记录未写入</td></tr>
+<tr><td><code>[ln] dx rmem</code></td><td>落地页 member 校验</td><td><code>ms==mx</code> 且与 bchk 一致</td><td>header 对但 member 错 → 507035 根因域</td></tr>
+<tr><td><code>[ln] dx snap</code></td><td>消费前后快照</td><td><code>pre==post</code></td><td>不等 → 页仍在变</td></tr>
+<tr><td><code>[ln] dx badmc/badexp/badrow</code></td><td>越界防护命中</td><td>不出现</td><td>出现即数据非法，但已被拦住</td></tr>
+<tr><td><code>[ln] dx qpa</code></td><td>QP 描述符（dva/rkey/raddr）</td><td><code>dva</code> 落在注册窗口内</td><td><code>dva</code> 与 <code>raddr</code> 无关 → 目标地址错</td></tr>
+<tr><td><code>[ln] dx aaddr</code></td><td>页地址算术</td><td><code>wrap=0 ov=0 nd==pbd</code></td><td>否则页重叠/回绕</td></tr>
+</table>
+
+<div class="note">
+<b>关于 507035 的当前状态：</b>修复已提交 <code>3cd5754</code>（发送前 <code>cacheWriteThrough</code> + <code>badmc</code>/上界防护 + <code>snap</code> 探针），<b>尚未运行验证</b>。本页描述的“发送前 flush”“防护跳过非法成员”是代码现状，不代表问题已在运行中确认解决。验证判据见 <a href="D-values-next.html">D 页 · 后续操作</a>。
+</div>
+
+<div class="note">
+<b>链路边界（避免误读）：</b>跨超节点是 <b>RDMA write over RoCE</b>（<code>PostRdmaSend</code> 构造 WQE + 门铃）；超节点内是 <b>窗口直写 / HCCS 本地拷贝</b>（<code>CopyPeerBytes</code>）；扇出同样是本地拷贝。不存在“全链路 RDMA”。
+</div>
+
+<p class="small">下一步：<a href="C-reference.html">C · 对标仓 ops-transformer 的 A3 分层实现（同粒度）</a> → <a href="D-values-next.html">D · 常量推导与后续操作</a></p>
+</main>
+</div>
+</body>
+</html>

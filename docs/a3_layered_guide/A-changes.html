@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>A · 改动总结（fork 至今）</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}ol.tight,ul.tight{margin:6px 0 6px 20px;padding:0}ol.tight li,ul.tight li{margin:2px 0;font-size:13px}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a><a href="00-report.html">汇报版</a>
+  <a href="A-changes.html">A · 改动总结</a><a href="B-pipeline.html">B · 本仓全链路</a>
+  <a href="C-reference.html">C · 对标仓实现</a><a href="D-values-next.html">D · 常量与后续</a>
+  <h3>本页</h3>
+  <a href="#base">1 基线</a><a href="#stages">2 五阶段提交</a><a href="#files">3 文件清单</a>
+  <a href="#behavior">4 行为级四要素</a><a href="#diag">5 纯诊断提交</a><a href="#matrix">6 对标映射</a>
+</nav>
+<main>
+<h1>A · 改动总结（fork 至今）</h1>
+<div class="sub">范围 <code>2020900..a5_layered</code> · 76 提交 · 18 文件 · +2840 / −178</div>
+
+<h2 id="base">1 基线</h2>
+<table>
+<tr><th style="width:180px">项</th><th>值</th></tr>
+<tr><td>fork 点</td><td><code>2020900 restruct</code>（2026-10-29，y0hang）——上游 a5_layered 的最后一版</td></tr>
+<tr><td>fork 点已具备</td><td>layered 的 plan 结构、notify/dispatch/combine kernel 骨架、窗口布局常量（<code>window_layout.h</code> 含 A2/A3 两套）</td></tr>
+<tr><td>fork 点不具备</td><td>跨超节点的 device 侧 RDMA 发送能力；分层扇出协议；运行/测试脚本；device 侧可观测性</td></tr>
+<tr><td>本次 HEAD</td><td><code>3cd5754</code>（flush staged dispatch batch before RDMA and bound member parse）</td></tr>
+</table>
+<div class="note">“fork 点已具备”的判断依据：<code>git diff --stat</code> 中三个 kernel 文件是“修改”而非“新增”，且 plan 相关头文件不在 diff 列表内。</div>
+
+<h2 id="stages">2 五阶段提交（76 条全量）</h2>
+
+<h3>阶段 1 · 分层通信初版（11-06 ~ 11-19，11 条）</h3>
+<ol class="tight">
+<li><code>12ab28c</code> 新增 A3 跨节点测试脚本与用例</li>
+<li><code>3710d13</code> 实现 a3 分层通信</li>
+<li><code>9d013c6</code> 增加日志打印</li>
+<li><code>b81b94b</code> 修改 a3test 文件里边对 layered 变量统一</li>
+<li><code>757b579</code> 增加日志打印同时生成 log 文件</li>
+<li><code>360982b</code> 校验分层</li>
+<li><code>9530d9d</code> 修复 no type named ChannelHandle</li>
+<li><code>bbba5aa</code> 修复 GM_ADDR 静态转换编译错误</li>
+<li><code>64a05d0</code> 补充 AscendC 命名空间引用</li>
+<li><code>955f748</code> 修复 normal 分层策略缺少 os 导入</li>
+<li><code>73a6c20</code> 修复分层 kernel 未声明 tiling key 导致 funcEntry 查找失败</li>
+</ol>
+
+<h3>阶段 2 · notify 参数错位 + 可观测性与运行环境（11-20 ~ 11-26，35 条）</h3>
+<table>
+<tr><th style="width:110px">类别</th><th>提交</th></tr>
+<tr><td>507035（notify）</td><td><code>ef2ff9d</code> 输出参数顺序导致 UB 标量越界；<code>54f8945</code> Init 的 plan/recv 指针错位导致 UB 标量越界</td></tr>
+<tr><td>device 打点</td><td><code>79b27ab</code> 各阶段 TracePoint；<code>770101b</code> boot/tiling-key/done；<code>43ae466</code> 开启 ASCENDC_DUMP；<code>fe33187</code> 收敛到 AIV0/1 并拆 703/704；<code>ed73726</code> SQ 状态 LoadQpState；<code>16eed97</code> ctl 行；<code>1ee6991</code> 窗口上下文快照；<code>713ceae</code> QP 描述符视图</td></tr>
+<tr><td>建链</td><td><code>b18c157</code> A3 创建 AIV 引擎上下文（促使 HCCL 下发 AI-RMA QP 表）；<code>6f10fc4</code> 尝试窗口直写（后于 11-28 回退）</td></tr>
+<tr><td>host 打点</td><td><code>7a10cd9</code> [ln-host] 里程碑；<code>085ae64</code> 落盘 /tmp/deepep_layered_host.log；<code>0cd0860</code> 失败步骤写入异常；<code>7766878</code> 终端回显 [ln-host]</td></tr>
+<tr><td>脚本</td><td><code>2295b67</code> 编译+空闲自动运行脚本；<code>ef285ca</code> 可执行权限；<code>662da54</code> -l 本机模式；<code>00da79a</code> 按显存判定空闲；<code>fd7edfe</code> 按 npu-smi 进程判定；<code>3c9233b</code> SSH_OPTS 与预检；<code>8e597f5</code> 不再用 /proc；<code>b7402b1</code> 远端报错透出；<code>1fe32fb</code> 简化轮询；<code>47d1c47</code> 打印下次检测时间</td></tr>
+<tr><td>运行参数</td><td><code>e592fb7</code> BUFFSIZE 16384；<code>096cc83</code> 4096；<code>53e8267</code> 2048；<code>70b9d14</code> 一键脚本；<code>4651da0</code> 默认 1024 tokens/1024MB；<code>f3e0c4e</code> CANN 日志落 logs/cann；<code>6ba4c30</code> 关闭打屏；<code>be50a46</code> tiling 容量校验打印；<code>911a581</code> cmake 前缀解析</td></tr>
+</table>
+
+<h3>阶段 3 · 数据面定型为 AiRMA RDMA（11-27 ~ 11-28，15 条）</h3>
+<ol class="tight">
+<li><code>4489078</code> 按 arch22 走 MC2 CC-Tiling 获取 AI-RMA QP 表</li>
+<li><code>17fcc66</code> 移除方案 B 窗口直写回退，恢复单一路径</li>
+<li><code>b2c1ce9</code> aclnn 在 A3 上把 HCCL server type 设为 AICPU</li>
+<li><code>44262ce</code> aclnn host trace</li>
+<li><code>0b45f38</code> 预留 16MB system workspace 并校验 mc2 tiling 返回值</li>
+<li><code>c696a94</code> 910_93 上使用 MTE server + AIV engine</li>
+<li><code>21bc4d0</code> tiling/aclnn/kernel 全链路 trace</li>
+<li><code>64761fd</code> 声明 BatchWrite(opType 18) 并追踪 AiRMA 绑定</li>
+<li><code>83c2515</code> A3 notify 跑在 AICPU MC2 域</li>
+<li><code>c332293</code> 使用 910_93 已验证的 AlltoAll/AIV 声明</li>
+<li><code>ea11db0</code> 通过 Hccl&lt;AICPU&gt; 解析 A3 peer windows</li>
+<li><code>ec31a65</code> 追踪 A3 peer windows 与跨设备拷贝点</li>
+<li><code>c3c43ec</code> 使用已发布的 AIV_ENGINE 声明，跳过未发布 peer window</li>
+<li><code>678ca45</code> notify 改为下发 AiRMA RDMA 写，不再直接拷贝进 peer window</li>
+<li><code>8dfb597</code> 跨 server 使用 hierarchical AlltoAll 声明（对齐 ops-transformer A3）</li>
+</ol>
+
+<h3>阶段 4 · 弯路回退 + 507035 逐跳定位（11-30 ~ 12-01，15 条）</h3>
+<ol class="tight">
+<li><code>f07d32c</code> 声明 BatchWrite(opType 18)，MTE server 只读 aiRMAInfo</li>
+<li><code>aa5a274</code> Revert 上一条</li>
+<li><code>cfd9b85</code> head doorbell UB 对齐并 dump QP/mem-key 指针</li>
+<li><code>c9be9ff</code> dispatch/combine 跨 server 声明 hierarchical AlltoAll</li>
+<li><code>9af90f2</code> 追踪 AIV 0..15 与 PostRdmaSend 的 QP 描述符地址</li>
+<li><code>02250c0</code> qpa 打印 remoteKey/raddr 与 dst VA</li>
+<li><code>b475c33</code> stage14 成员专家区间保护并打印 target-1 行基址</li>
+<li><code>183b654</code> dispatch payload 改从同节点 proxy 窗口读</li>
+<li><code>6634216</code> dispatch/combine 阶段打点并保护成员行</li>
+<li><code>66cf31f</code> host launch 里程碑</li>
+<li><code>e70123f</code> 仅加 header/lane 诊断，行为不变</li>
+<li><code>bc152ab</code> 仅加成员地址探针 aaddr/saddr，行为不变</li>
+<li><code>700442b</code> 扩展地址探针（每 dest 的 saddr、页间距 pbd/nd），行为不变</li>
+<li><code>383802c</code> 逐跳校验探针 geom/planv/bchk/rmem/fchk，行为不变</li>
+<li><code>3cd5754</code> RDMA 前 flush 批次 + 限制成员解析，修复待验证</li>
+</ol>
+
+<h2 id="files">3 文件清单（18 个）</h2>
+<table>
+<tr><th style="width:420px">文件</th><th style="width:80px">行数</th><th style="width:90px">性质</th><th>说明</th></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/notify_dispatch_normal_layered.cpp</code></td><td>+603</td><td>功能+诊断</td><td>跨机发送改写、控制面、stage 打点、区间保护</td></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp</code></td><td>+458</td><td>功能+诊断</td><td>三流水线、逐跳探针、payload 读取源修复、写回修复</td></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/cam_moe_layered_comm.h</code></td><td>+265</td><td>功能</td><td>CommAdapter：QP 表、PostRdmaSend、PostReadyFlag、Drain、窗口解析</td></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/cam_moe_combine_normal_layered.cpp</code></td><td>+101</td><td>功能+诊断</td><td>对称发送/接收与打点</td></tr>
+<tr><td><code>csrc/deepep/ops/op_host/op_tiling/notify_dispatch_normal_layered_tiling.cc</code></td><td>+63</td><td>功能</td><td>容量校验打印、参数对齐</td></tr>
+<tr><td><code>csrc/deepep/cam_moe_layered_comm_context.cpp</code></td><td>+64</td><td>功能</td><td>通信上下文（windowBytes/ipcBuffer/protocol）</td></tr>
+<tr><td><code>cmake/config_envs.cmake</code></td><td>+63</td><td>构建</td><td>CANN 版本号与 layered 最低版本门槛</td></tr>
+<tr><td><code>csrc/deepep/deep_ep.cpp</code></td><td>+36</td><td>功能</td><td>Create 失败写入 step；layered 入口校验</td></tr>
+<tr><td><code>csrc/deepep/ops/op_host/op_api/aclnn_notify_dispatch_normal_layered.cpp</code></td><td>+31</td><td>功能</td><td>A3 server type=AICPU、host trace</td></tr>
+<tr><td><code>.../cam_moe_dispatch_normal_layered_tiling.cc</code></td><td>+14</td><td>功能</td><td>aivNum/chunk 参数对齐</td></tr>
+<tr><td><code>.../cam_moe_combine_normal_layered_tiling.cc</code></td><td>+12</td><td>功能</td><td>同上</td></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/CMakeLists.txt</code></td><td>+3</td><td>构建</td><td>新增 kernel 源文件</td></tr>
+<tr><td><code>csrc/deepep/deep_ep/strategies/normal_strategy.py</code></td><td>+1</td><td>功能</td><td>layered 策略入口</td></tr>
+<tr><td><code>tests/python/deepep/test_internode_a3.py</code></td><td>+755</td><td>测试</td><td>双机 correctness/tuning/diagnose</td></tr>
+<tr><td><code>scripts/run_deepep_when_idle.sh</code></td><td>+289</td><td>脚本</td><td>空闲检测 + 自动运行（ssh/本机）</td></tr>
+<tr><td><code>scripts/rebuild_deepep.sh</code></td><td>+100</td><td>脚本</td><td>增量编译 + wheel 安装 + .so 校验</td></tr>
+<tr><td><code>scripts/run_a3_layered.sh</code></td><td>+84</td><td>脚本</td><td>一键运行 + 关键行回显 + 打点汇总</td></tr>
+<tr><td><code>tests/python/deepep/run_test_internode_a3.sh</code></td><td>+76</td><td>脚本</td><td>测试启动封装</td></tr>
+</table>
+
+<h2 id="behavior">4 行为级改动：六列四要素</h2>
+<div class="small">只列改变运行行为的改动；“改前”取自 <code>git show 2020900:&lt;path&gt;</code> 或对应回退提交。</div>
+
+<h3>B1 跨机数据面：窗口直写 → AiRMA RDMA 写</h3>
+<table>
+<tr><th style="width:110px">项</th><th>内容</th></tr>
+<tr><td>位置</td><td><code>cam_moe_layered_comm.h</code> · <code>CommAdapter::PostRdmaSend</code>；<code>notify_dispatch_normal_layered.cpp</code> · 发送路径</td></tr>
+<tr><td>改前实现</td><td>把数据直接 <code>DataCopyPad</code> 到 <code>WindowIn(dstRank)</code> 的远端地址（依赖该地址在本机可达）</td></tr>
+<tr><td>对标实现</td><td><code>moe_distribute_dispatch_v2_layered.h</code> · <code>SendDataToServer</code>：AIV 侧通过 <code>qpInfo_</code>（<code>HcclAiRMAInfo</code>）下发 WQE；设计文档 2.3 节说明 BatchWrite 无内置同步、需最小化下发次数</td></tr>
+<tr><td>改动原因</td><td>跨超节点地址不可直接寻址；必须由网卡按 QP 写对端窗口</td></tr>
+<tr><td>预期结果</td><td>对端同号卡的 ingress 页收到与本地 staging 完全一致的内容</td></tr>
+<tr><td>验证方式</td><td><code>bchk</code>（发送端）与 <code>rmem</code>（落地页）的 <code>ms/mx</code> 相等 <span class="tag t-tbd">待验证</span></td></tr>
+</table>
+<p class="small">相关提交：<code>6f10fc4</code>（试行窗口直写）→ <code>17fcc66</code>（移除回退）→ <code>678ca45</code>（改为 RDMA 写）。</p>
+
+<h3>B2 跨 server 的 hierarchical AlltoAll 声明</h3>
+<table>
+<tr><th style="width:110px">项</th><th>内容</th></tr>
+<tr><td>位置</td><td>tiling（notify/dispatch/combine）与 aclnn 声明</td></tr>
+<tr><td>改前实现</td><td>普通 AlltoAll（或按单超节点假设的声明）</td></tr>
+<tr><td>对标实现</td><td><code>tiling_arch22.cpp</code> 第 826–829 行：<code>isLayered → TILINGKEY_ENABLE_HIERARCHY</code>，tilingKey 带 <code>TILINGKEY_TPL_A3</code></td></tr>
+<tr><td>改动原因</td><td>分层要求“跨 server 一层、server 内一层”，声明不匹配会导致 HCCL 建链形态不对</td></tr>
+<tr><td>预期结果</td><td>HCCL 按 2 层拓扑建立通道，跨机只连对端同号卡</td></tr>
+<tr><td>验证方式</td><td>建链后 <code>qpa</code> 的 <code>dst</code> 与 <code>raddr</code> 只指向同号卡 <span class="tag t-ok">已证实</span>（日志中 dst 为 16+r）</td></tr>
+</table>
+
+<h3>B3 A3 创建 AIV 引擎上下文</h3>
+<table>
+<tr><th style="width:110px">项</th><th>内容</th></tr>
+<tr><td>位置</td><td>tiling 声明 + <code>CommAdapter::Init</code></td></tr>
+<tr><td>改前实现</td><td>A3 未创建 AIV 引擎上下文，<code>context_-&gt;aiRMAInfo</code> 为空</td></tr>
+<tr><td>对标实现</td><td><code>moe_distribute_dispatch_v2_a3.cpp</code> 第 58 行实例化 <code>MoeDistributeDispatchV2Layered</code>，其内部持有 <code>__gm__ HcclAiRMAInfo* qpInfo_</code>（layered.h 第 202 行）</td></tr>
+<tr><td>改动原因</td><td>没有 QP 表就无法下发 WQE</td></tr>
+<tr><td>预期结果</td><td><code>aiRMAInfo</code> 非空，<code>PostRdmaSend</code> 不再返回 false</td></tr>
+<tr><td>验证方式</td><td><code>qpa</code> 行出现非零 rkey/raddr <span class="tag t-ok">已证实</span></td></tr>
+</table>
+
+<h3>B4 A3 上 aclnn 的 HCCL server type 设为 AICPU</h3>
+<table>
+<tr><th style="width:110px">项</th><th>内容</th></tr>
+<tr><td>位置</td><td><code>aclnn_notify_dispatch_normal_layered.cpp</code></td></tr>
+<tr><td>改前实现</td><td>沿用默认 server type</td></tr>
+<tr><td>对标实现</td><td>910_93 的 MC2 域按 AICPU 配置（<code>83c2515</code>、<code>b2c1ce9</code> 的提交说明）</td></tr>
+<tr><td>改动原因</td><td>A3 的 MC2 通信域由 AICPU 承载；类型不匹配会拿不到窗口/QP</td></tr>
+<tr><td>预期结果</td><td>notify 的 layered 域创建成功</td></tr>
+<tr><td>验证方式</td><td><code>[ln-host]</code> 里程碑越过 create/launch <span class="tag t-ok">已证实</span></td></tr>
+</table>
+
+<h3>B5 预留 16MB system workspace</h3>
+<table>
+<tr><th style="width:110px">项</th><th>内容</th></tr>
+<tr><td>位置</td><td>notify layered host 侧 workspace 申请</td></tr>
+<tr><td>改前实现</td><td>按 0 或过小值申请</td></tr>
+<tr><td>对标实现</td><td>MC2 tiling 返回的 <code>systemWorkspaceSize</code> 必须被满足（<code>0b45f38</code>）</td></tr>
+<tr><td>改动原因</td><td>不满足时 tiling 返回失败，表现为 kernel 不启动</td></tr>
+<tr><td>预期结果</td><td>tiling 返回成功，kernel 正常下发</td></tr>
+<tr><td>验证方式</td><td>tiling 打点中出现成功码 <span class="tag t-ok">已证实</span></td></tr>
+</table>
+
+<h3>B6 dispatch payload 改从同节点 proxy 窗口读</h3>
+<table>
+<tr><th style="width:110px">项</th><th>内容</th></tr>
+<tr><td>位置</td><td><code>cam_moe_dispatch_normal_layered.cpp</code> · owner 读取 payload 的地址计算</td></tr>
+<tr><td>改前实现</td><td>从“本 rank 的 ingress 页”读 payload</td></tr>
+<tr><td>对标实现</td><td>对标仓 A3 分层把数据先 <code>Win2Ipc</code>，再由 <code>Ipc2Out</code> 写到输出；owner 不直接读他人窗口</td></tr>
+<tr><td>改动原因</td><td>payload 只在 proxy（跨机落地卡）的 ingress 页里，其它 owner 本机地址上没有这份数据</td></tr>
+<tr><td>预期结果</td><td>owner 能读到本节点 proxy 的 ingress 页，行内容正确</td></tr>
+<tr><td>验证方式</td><td><code>[correctness] passed</code> <span class="tag t-tbd">待验证</span></td></tr>
+</table>
+
+<h3>B7 成员行防护（badexp / badrow / badmc / compactRows 上限）</h3>
+<table>
+<tr><th style="width:110px">项</th><th>内容</th></tr>
+<tr><td>位置</td><td><code>CollectLocalPacketMembers</code>、<code>ConsumeMetadataPacket</code></td></tr>
+<tr><td>改前实现</td><td>直接按元数据写 <code>compactRows[kMaxTopk]</code>，无上界检查</td></tr>
+<tr><td>对标实现</td><td>对标仓按 <code>localExpertNum</code> 与 <code>expandIdx</code> 约束写入（<code>CalExpCntAndOffset</code> 等）；无对标区间保护</td></tr>
+<tr><td>改动原因</td><td>元数据异常时，命中数可能超过 16，越界写 UB 直接触发 vector core exception</td></tr>
+<tr><td>预期结果</td><td>异常时打 <code>badexp/badrow/badmc</code> 并跳过，不再 507035</td></tr>
+<tr><td>验证方式</td><td>日志出现 <code>badmc</code> 且无 trap <span class="tag t-tbd">待验证</span></td></tr>
+</table>
+
+<h3>B8 RDMA 前 flush 暂存批次（本页核心修复）</h3>
+<table>
+<tr><th style="width:110px">项</th><th>内容</th></tr>
+<tr><td>位置</td><td><code>SendMetadata</code> 两次 <code>WriteBatchRange</code> 之前</td></tr>
+<tr><td>改前实现</td><td>AIV 用 <code>DataCopyPad</code> 写完 staging 后直接下发 WQE</td></tr>
+<tr><td>对标实现</td><td>对标仓对 head/tail 等标量有 cache 维护；对本例的批量 payload，需在 DMA 读之前保证数据可见 <span class="tag t-inf">推断</span></td></tr>
+<tr><td>改动原因</td><td>WQE 从 GM 取源，AIV 的新数据可能仍在 cache，网卡读到上一轮残留</td></tr>
+<tr><td>预期结果</td><td>落地页与发送端 staging 内容一致</td></tr>
+<tr><td>验证方式</td><td><code>bchk</code> 与 <code>rmem</code> 的 <code>ms/mx</code> 相等；<code>snap pre == post</code> <span class="tag t-tbd">待验证</span></td></tr>
+</table>
+
+<h2 id="diag">5 纯诊断提交（显式声明行为不变）</h2>
+<table>
+<tr><th style="width:110px">提交</th><th>打点</th><th>用途</th></tr>
+<tr><td><code>e70123f</code></td><td>header / lane</td><td>确认批次头与 control lane 内容</td></tr>
+<tr><td><code>bc152ab</code></td><td><code>aaddr</code> / <code>saddr</code></td><td>成员地址 = 页基址 + 偏移，检查 wrap</td></tr>
+<tr><td><code>700442b</code></td><td>每 dest 的 <code>saddr</code>、页间距 <code>pbd/nd</code></td><td>检查 ingress 页是否重叠</td></tr>
+<tr><td><code>383802c</code></td><td><code>geom/planv/bchk/rmem/fchk/nbor</code></td><td>四跳校验和对比</td></tr>
+<tr><td><code>3cd5754</code>（含）</td><td><code>snap</code></td><td>fanout 前后采样，判断页是否被并发改写</td></tr>
+</table>
+
+<h2 id="matrix">6 与 ops-transformer A3 的映射矩阵</h2>
+<table>
+<tr><th style="width:170px">功能</th><th>本仓实现</th><th>对标实现</th><th style="width:90px">关系</th></tr>
+<tr><td>分层入口选择</td><td>tiling 参数 + 显式 layered 开关</td><td><code>isLayered → TILINGKEY_ENABLE_HIERARCHY</code> → <code>V2Layered</code></td><td>不同</td></tr>
+<tr><td>跨机发送</td><td>AIV 状态机 <code>TrySendServer</code> → <code>WriteBatchRange</code> → <code>PostRdmaSend</code></td><td><code>SendDataToServer(dstServerId)</code>（AIV 侧持 <code>qpInfo_</code>）</td><td>同语义，不同实现</td></tr>
+<tr><td>机内扇出</td><td>接收核把元数据写到 16 个 owner 窗口区，owner 直接读 proxy payload</td><td><code>Win2Ipc</code> → IPC → <code>Ipc2Out</code></td><td>不同机制</td></tr>
+<tr><td>元数据交换</td><td>control lane + <code>PlanHeader</code> 数组</td><td><code>sendStatus</code> 矩阵（worldSize×32）+ <code>expandIdx</code></td><td>不同</td></tr>
+<tr><td>行号契约</td><td><code>localExpertOffset/Count</code>（notify 前缀和）</td><td><code>expertCumsum</code> + <code>expandIdx</code></td><td>等价目的</td></tr>
+<tr><td>combine 反向索引</td><td><code>ReverseMember</code>/<code>ReversePacketDesc</code>（<code>PersistReverseBatch</code>）</td><td><code>combineOffset</code>/<code>combineOffsetIdx</code></td><td>等价目的</td></tr>
+<tr><td>同步</td><td><code>ComposeFlag(epoch, phase)</code>，128B 隔离</td><td><code>SetIpcFlag</code>/<code>WaitIpcFlag</code> + status flag</td><td>等价目的</td></tr>
+<tr><td>逐跳诊断</td><td><code>geom/planv/bchk/rmem/fchk/snap</code></td><td>无</td><td>自研</td></tr>
+</table>
+<div class="note">矩阵中的“不同”指实现机制不同，不代表优劣。差异的详细展开见 <a href="C-reference.html">C · 对标仓实现</a>。</div>
+</main>
+</div>
+</body>
+</html>

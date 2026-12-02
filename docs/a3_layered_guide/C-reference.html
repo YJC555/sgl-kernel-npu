@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>C · 对标仓 ops-transformer 的 A3 分层实现</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+td.step{width:44px;text-align:right;color:var(--muted);font-family:ui-monospace,Consolas,monospace}
+td.who{width:140px}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">汇报版</a>
+  <a href="A-changes.html">A · 改动总结</a>
+  <a href="B-pipeline.html">B · 本仓全链路</a>
+  <a href="C-reference.html">C · 对标仓实现</a>
+  <a href="D-values-next.html">D · 常量与后续</a>
+  <h3>本页跳转</h3>
+  <a href="#c0">C0 入口与文件</a>
+  <a href="#c1">C1 Init</a>
+  <a href="#c2">C2 ReorderTokens</a>
+  <a href="#c3">C3 角色划分</a>
+  <a href="#c4">C4 跨机发送</a>
+  <a href="#c5">C5 内层归约</a>
+  <a href="#c6">C6 外层表</a>
+  <a href="#c7">C7 IPC 扇出</a>
+  <a href="#c8">C8 标志与收尾</a>
+  <a href="#c9">C9 combine 对称</a>
+  <a href="#diff">C10 与 B 的差异</a>
+</nav>
+<main>
+<h1>C · 对标仓 <code>ops-transformer</code> 的 A3 分层实现</h1>
+<div class="sub">本地副本 <code>D:\trae_codes\ops\ops-transformer</code> · <code>mc2/moe_distribute_dispatch_v2</code>（dispatch）与 <code>mc2/moe_distribute_combine_v2</code>（combine）· <code>op_kernel/arch22/</code></div>
+
+<div class="note">
+对标仓没有与本仓同名的 <code>test_internode_a3.py</code>。本页按“<b>假设存在一个等价的 A3 分层测试</b>”来组织：入口用其 <code>tests/st/aclnnMoeDistributeDispatchV2/executor_aclnnMoeDistributeDispatchV2.py</code> 与 <code>tests/st/moe_distribute_dispatch_v2_test_utils.py</code> 的调用方式，kernel 侧严格按其 <code>arch22</code> 源码描述。凡“假设/推断”会标注。
+</div>
+
+<h2 id="c0">C0 入口选择与文件（步骤 1–10）</h2>
+<table>
+<tr><th>#</th><th>位置</th><th>内容</th><th>结果 / 说明</th></tr>
+<tr><td class="step">1</td><td><code>moe_distribute_dispatch_v2_a3.cpp</code> 第 13 行</td><td>注释 “A3 (arch22) kernel entry”</td><td>确认 A3 走 arch22</td></tr>
+<tr><td class="step">2</td><td><code>moe_distribute_dispatch_v2_a3.cpp</code> 第 39 行</td><td><code>ArchTag == TILINGKEY_TPL_A3</code></td><td>运行期按 tiling key 选择 A3 分支</td></tr>
+<tr><td class="step">3</td><td><code>tiling_arch22.cpp</code> 第 826–829 行</td><td><code>isLayered → TILINGKEY_ENABLE_HIERARCHY</code></td><td>“是否分层”由 tiling 决定，不是 kernel 自己判断</td></tr>
+<tr><td class="step">4</td><td><code>moe_distribute_dispatch_v2_a3.cpp</code> 第 57–62 行</td><td>实例化 <code>MoeDistributeDispatchV2Layered&lt;DTYPE_X, DTYPE_EXPAND_X, false, false, false&gt;</code></td><td>分层模板被真正编译进来</td></tr>
+<tr><td class="step">5</td><td><code>tiling_arch22.cpp</code> 第 72–77 行</td><td><code>MAX_EP_WORLD_SIZE_A2_LAYERED=64</code>、<code>MAX_MOE_EXPERT_NUMS_A2_HIERARCHY=512</code>、<code>LAYERED_MAX_BATCH_SIZE_A2=512</code></td><td>分层的容量上界</td></tr>
+<tr><td class="step">6</td><td><code>moe_distribute_dispatch_v2_layered.h</code> 第 85–143 行</td><td>函数声明清单（Init/Process/ReorderTokens/SendDataToServer/…/CleanUp）</td><td>本页主干</td></tr>
+<tr><td class="step">7</td><td>同文件第 202 行</td><td><code>__gm__ HcclAiRMAInfo* qpInfo_</code></td><td>RDMA 发送的 QP/键表来源</td></tr>
+<tr><td class="step">8</td><td>同文件第 147–160 行</td><td><code>GetWindowInAddrByRankId / GetWindowOutAddrByRankId</code>：本 rank 用 <code>localWindowsIn/Out</code>，对端用 <code>remoteRes[rank].nextDevicePtr-&gt;windowsIn/Out</code></td><td>窗口地址解析方式</td></tr>
+<tr><td class="step">9</td><td>测试执行器</td><td><code>executor_aclnnMoeDistributeDispatchV2.py</code> + <code>moe_distribute_dispatch_v2_test_utils.py</code></td><td>构造 x/expertIds/expertScales 与属性，走 aclnn</td></tr>
+<tr><td class="step">10</td><td>host</td><td>aclnn 参数：epWorldSize、epRankId、moeExpertNum、globalBs、expertTokenNumsType 等</td><td>与 kernel tiling 对齐</td></tr>
+</table>
+
+<h2 id="c1">C1 Init：RDMA 表、IPC 地址、token 结构（步骤 11–22）</h2>
+<table>
+<tr><th>#</th><th>函数 / 成员</th><th>动作</th><th>产出</th><th>备注</th></tr>
+<tr><td class="step">11</td><td><code>SetTilingDataAndCal</code></td><td>从 tiling 读 axisBS、axisK、axisH、serverNum、serverId、rankId、aivNum、localMoeExpertNum</td><td>内核参数</td><td>与 <code>globalBs</code>、<code>MAX_BS_NUM</code> 一起决定容量</td></tr>
+<tr><td class="step">12</td><td><code>InitRDMABuffer</code></td><td>从 HCCL 上下文取 <code>HcclAiRMAInfo</code>，赋给 <code>qpInfo_</code></td><td>可用的 QP 表</td><td>空表时 <code>AIVRDMAPostSend</code> 不可用</td></tr>
+<tr><td class="step">13</td><td><code>InitIPCBuffer</code></td><td>解析 <code>shareIPCAddrsGM_</code>（每 rank 的 IPC 基址）</td><td>server 内直写地址表</td><td>IPC = 超节点内共享内存，不是 RDMA</td></tr>
+<tr><td class="step">14</td><td><code>InitTokenStructInfo</code></td><td>计算 token 结构体长度 <code>tokenStructLen_</code> 与各段偏移：<code>tokenOffsetInStruct_</code>（x）、<code>expOffsetInStruct_</code>（k 个 expert）、weight、<code>flagOffsetInStruct_</code></td><td>一条 token 的紧凑记录布局</td><td>量化时另算 workspace</td></tr>
+<tr><td class="step">15</td><td><code>SyncIncrementMagic</code></td><td>每轮调用 magic 自增</td><td><code>magicVal_</code></td><td>用 magic 区分轮次，替代 epoch/phase 组合</td></tr>
+<tr><td class="step">16</td><td><code>CalculateTokenStatics</code></td><td>把稀疏的计数（8 数据 24 空）按 expert/rank 累加，并做前缀和；按 <code>expertTokenNumsType</code> 决定累计或差值</td><td><code>tokenCntTensor_</code>、<code>tokenCntByExpTensor_</code></td><td>供 Ipc2Out 使用</td></tr>
+<tr><td class="step">17</td><td>窗口写入点</td><td><code>tokensU8WinOutGMTensor_</code> 指向本 rank 的 <code>WindowOut</code></td><td>发送源</td><td>与接收 <code>windowInGM_</code> 对称</td></tr>
+<tr><td class="step">18</td><td><code>halfWinSize_</code></td><td>窗口按 buffer 双缓冲切成两半，<code>bufferId_</code> 选择当前半区</td><td>轮次隔离</td><td><code>CleanUp</code> 时翻转 <code>bufferId_</code></td></tr>
+<tr><td class="step">19</td><td><code>serverSizeOnWin_</code></td><td>每个源 server 在窗口内预留的 token 区大小</td><td>目的偏移 = <code>serverId_*serverSizeOnWin_</code></td><td>发送端用同号 rank 的窗口</td></tr>
+<tr><td class="step">20</td><td><code>dataSpaceSize_</code></td><td>数据区之后是状态区</td><td>状态区偏移基数</td><td>每 server 一个 <code>STATE_OFFSET</code></td></tr>
+<tr><td class="step">21</td><td><code>sendStatusGMTensor_</code></td><td>本 rank 的发送状态（每 token 一个 flag）</td><td>flag 的 RDMA 源</td><td>flag 单独发送，不混在 payload</td></tr>
+<tr><td class="step">22</td><td><code>readStatusGMTensor_</code></td><td>对端“读完/可复用”状态</td><td>回收判据</td><td>与 <code>END_OF_WRITE_FLAG_VALUE</code> 配合</td></tr>
+</table>
+
+<h2 id="c2">C2 ReorderTokens：把 token 拼成可发送的记录（步骤 23–30）</h2>
+<table>
+<tr><th>#</th><th>函数</th><th>动作</th><th>产出</th><th>备注</th></tr>
+<tr><td class="step">23</td><td><code>TokenActiveMaskCal</code>（可选）</td><td>读 <code>xActiveMask</code> 求和得到有效 token 数</td><td><code>activeMaskBsCnt_</code></td><td>不启用 mask 时等于 <code>axisBS_</code></td></tr>
+<tr><td class="step">24</td><td><code>ReorderTokens</code> 分核</td><td>token 按 <code>aivNum_</code> 均分，前余数核多 1 个</td><td>每核 <code>[startTokenId, endTokenId)</code></td><td><code>activeMaskBsCnt_==0</code> 直接返回</td></tr>
+<tr><td class="step">25</td><td><code>MergeTokenStructInBatches</code></td><td>按 UB 容量分批把 x 从 GM 搬到 UB</td><td>token 字节流</td><td>量化时先量化再拼</td></tr>
+<tr><td class="step">26</td><td><code>CopyExpertAndWeight</code></td><td>把该 token 的 k 个 expertId 与 weight 追加到 token 结构体</td><td>完整记录</td><td>偏移由 <code>expOffsetInStruct_</code> 决定</td></tr>
+<tr><td class="step">27</td><td><code>CalSendServerInfo</code></td><td>算出该 token 需要发往哪些 server，写入 <code>tokenDstServerMask</code>（bit per server）</td><td>server 掩码</td><td>决定 <code>SendDataToServer</code> 是否发送该 token</td></tr>
+<tr><td class="step">28</td><td><code>DataCopy(tokensU8WinOutGMTensor_[...])</code></td><td>把记录写进本 rank <code>WindowOut</code> 的对应半区</td><td>窗口内的发送源</td><td><code>PipeBarrier</code> 保证可见</td></tr>
+<tr><td class="step">29</td><td>掩码写回</td><td>把 <code>tokenDstServerMask</code> 写到 GM workspace</td><td>发送核可读</td><td>避免重复读 topk</td></tr>
+<tr><td class="step">30</td><td><code>SyncAll&lt;true&gt;</code></td><td>全部 AIV 完成重排</td><td>进入角色划分</td><td>无此同步会读到半成品</td></tr>
+</table>
+
+<h2 id="c3">C3 角色划分（步骤 31–36）</h2>
+<div class="note">对标仓按 AIV 编号硬分三类角色，这是其分层实现的核心结构：</div>
+<table>
+<tr><th>#</th><th>角色</th><th>条件</th><th>职责</th><th>函数</th></tr>
+<tr><td class="step">31</td><td>AIV <code>&lt; serverNum</code></td><td>前 serverNum 个核（每目标 server 一个）</td><td>跨机发送 + 内层 reduce 表</td><td><code>SendDataToServer(aivId_)</code>（本核不是本 server 时）+ <code>CreateInnerReduceInfo(aivId_)</code></td></tr>
+<tr><td class="step">32</td><td>AIV <code>== serverNum</code></td><td>1 个核</td><td>外层 reduce 表</td><td><code>CreateOuterReduceInfo()</code></td></tr>
+<tr><td class="step">33</td><td>AIV <code>&gt; serverNum</code></td><td>其余核（每源 server 一组）</td><td>从窗口取到达 token，按专家写 IPC</td><td><code>Win2Ipc()</code></td></tr>
+<tr><td class="step">34</td><td><code>SyncAll</code></td><td>三类并行结束后</td><td>全部到达</td><td>—</td></tr>
+<tr><td class="step">35</td><td><code>SetIpcFlag</code></td><td>前 <code>SERVER_RANK_SIZE</code> 个核</td><td>把 <code>magicVal_</code> 写到每个 peer 的 IPC flag 槽</td><td>通知“我写完了”</td></tr>
+<tr><td class="step">36</td><td><code>WaitIpcFlag</code></td><td>同样前 <code>SERVER_RANK_SIZE</code> 个核</td><td>轮询到 <code>&gt;= magicVal_</code></td><td>全部 peer 写完才继续</td></tr>
+</table>
+
+<h2 id="c4">C4 SendDataToServer：跨机 RDMA 写（步骤 37–48）</h2>
+<table>
+<tr><th>#</th><th>动作</th><th>细节</th><th>对应本仓实现</th></tr>
+<tr><td class="step">37</td><td>算目标 rank</td><td><code>dstRankId = rankId_ % SERVER_RANK_SIZE + dstServerId * SERVER_RANK_SIZE</code>：同号 proxy</td><td><code>rank = dstServer*ranksPerServer + rankInServer</code></td></tr>
+<tr><td class="step">38</td><td>算目的地址</td><td><code>GetWindowInAddrByRankId(dstRankId) + halfWinSize_*bufferId_ + serverId_*serverSizeOnWin_</code></td><td><code>WindowIn(rank) + DispatchPayloadAddress(...)</code></td></tr>
+<tr><td class="step">39</td><td>算源地址</td><td><code>GetWindowOutAddrByRankId(rankId_) + halfWinSize_*bufferId_</code></td><td><code>localOut_ + BatchOffset(dstServer)</code></td></tr>
+<tr><td class="step">40</td><td>读掩码</td><td>把 <code>tokenDstServerMaskWorkspace</code> 搬到 UB</td><td>本仓按 packetDesc 决定</td></tr>
+<tr><td class="step">41</td><td>逐 token 判断</td><td><code>if (dstServerInfo &amp; (1&lt;&lt;dstServerId))</code> 才发送</td><td>本仓 <code>memberCount&gt;0</code></td></tr>
+<tr><td class="step">42</td><td>RDMA 写</td><td><code>AIVRDMAPostSend(src, dst, dstRankId, tokenStructLen_, qpInfo_, ub, ubHead)</code>，每 token 一个 WQE</td><td><code>PostRdmaSend</code>（WQE + 门铃）</td></tr>
+<tr><td class="step">43</td><td>推进目的地址</td><td><code>dstRdmaAddr += tokenStructLen_</code></td><td>按 chunk 偏移推进</td></tr>
+<tr><td class="step">44</td><td>发结束标志</td><td>把所有 token 的 <code>sendStatus</code> 用一次 RDMA 写到 <code>WindowIn(dst) + halfWin*bufferId + dataSpaceSize_ + serverId_*STATE_OFFSET</code></td><td><code>PublishDispatchReady</code> / <code>SendFlagToRank</code></td></tr>
+<tr><td class="step">45</td><td>负载与标志分离</td><td>payload 与 flag 是两次独立 RDMA，接收端只轮询一个 64 位字</td><td>同样分离</td></tr>
+<tr><td class="step">46</td><td>无内置同步</td><td>设计文档 2.3：BatchWrite 本身不带同步，靠 flag</td><td>靠 <code>DISPATCH_*</code> phase flag</td></tr>
+<tr><td class="step">47</td><td>跨机承载</td><td>RDMA over RoCE（节点间 <code>HCCL_INTRA_ROCE_ENABLE=1</code>）</td><td>同</td></tr>
+<tr><td class="step">48</td><td>server 内</td><td>不走 RDMA：直接读本 server 的 <code>WindowOut</code>（<code>GetSelfServerTokenInfo</code>）</td><td>走 <code>CopyPeerBytes</code> 本地拷贝</td></tr>
+</table>
+
+<h2 id="c5">C5 CreateInnerReduceInfo：内层 reduce 表（步骤 49–60）</h2>
+<table>
+<tr><th>#</th><th>动作</th><th>细节</th><th>产出</th></tr>
+<tr><td class="step">49</td><td>收集到达 token</td><td>循环：本 server 用 <code>GetSelfServerTokenInfo</code>（读 <code>windowOutGM_</code>）；其他 server 用 <code>GetArrivedTokenInfo</code>（轮询 <code>windowInGM_</code> 的 token flag，检查 <code>SHOULD_SEND_FLAG_VALUE</code> / <code>END_OF_WRITE_FLAG_VALUE</code>）</td><td>只取专家信息（<code>justExpInfo</code>）</td></tr>
+<tr><td class="step">50</td><td>记录 realBS</td><td>实际到达 token 数</td><td><code>realBS</code></td></tr>
+<tr><td class="step">51</td><td>空处理</td><td><code>realBS==0</code> → <code>CreateZeroInnerCnt</code> 写全 0</td><td>combine 内层计数</td></tr>
+<tr><td class="step">52</td><td><code>CalExpCntAndOffset</code></td><td>遍历每 token 的 k 个 expert，落在本 server 专家区间内的累加 <code>expCntMap_</code>，记录 <code>expRecvTokenIdxMap_</code> 与 <code>tokenOffsetLt_</code></td><td>专家计数、token 顺序、专家内偏移</td></tr>
+<tr><td class="step">53</td><td>段内前缀和</td><td>每个 rank 的 local 专家段独立累加（<code>expIdx % localMoeExpertNum_ == 0</code> 处断开）</td><td>按 rank 分段的累计</td></tr>
+<tr><td class="step">54</td><td><code>CalInnerCntxAndOffset</code></td><td>按 expert 遍历其 token，计算 <code>innerCntLt_</code>（每 token 发往几个本 server 专家）与 <code>innerOffsetLt_</code> = 专家前缀 + 专家内偏移 + rank 偏移 <code>rankIdInServer*globalBs_*axisK_</code></td><td>combine 的“内层”归约索引</td></tr>
+<tr><td class="step">55</td><td>去重</td><td>已处理的 <code>expRecvTokenIdxMap_</code> 置 -1，避免重复</td><td>—</td></tr>
+<tr><td class="step">56</td><td>token 维前缀和</td><td><code>innerCntLt_</code> 做前缀和</td><td>每 token 的累计输出位置</td></tr>
+<tr><td class="step">57</td><td>写回 GM</td><td><code>TransInnerToEpRecvCountsOutGM</code>：innerCnt 与 innerOffset 写到 <code>epRecvCountsOutGM_</code> 的 <code>combineInnerCntOffset_</code> / <code>combineInnerCntIndexOffset_</code></td><td>combine 可读</td></tr>
+<tr><td class="step">58</td><td>执行者</td><td>前 <code>serverNum</code> 个核各自处理一个目标 server</td><td>并行</td></tr>
+<tr><td class="step">59</td><td>与发送同核</td><td>同一批核先 <code>SendDataToServer</code> 再 <code>CreateInnerReduceInfo</code></td><td>发送与统计复用</td></tr>
+<tr><td class="step">60</td><td>边界</td><td><code>moeExpertNumInServer_ * realBS</code> 的 scratch 大小</td><td>超出会越界</td></tr>
+</table>
+
+<h2 id="c6">C6 CreateOuterReduceInfo：外层表（步骤 61–68）</h2>
+<table>
+<tr><th>#</th><th>动作</th><th>细节</th><th>产出</th></tr>
+<tr><td class="step">61</td><td>单核执行</td><td>仅 <code>aivId_ == serverNum_</code></td><td>避免竞争</td></tr>
+<tr><td class="step">62</td><td>初始化</td><td><code>miniExpIds_</code>、<code>miniServerExpIds_</code>、<code>combineOffset_</code>、<code>outerCntLt_</code>、<code>outerOffsetLt_</code></td><td>UB 表</td></tr>
+<tr><td class="step">63</td><td><code>CalOuterCntAndOffset</code> 第一遍</td><td>每 token 的每个 expert → 其 server；记录每 token 到每 server 的最小 expertId</td><td><code>miniServerExpIds_</code></td></tr>
+<tr><td class="step">64</td><td>第二遍</td><td>对每 token 的每个有效目标 server，记 <code>combineOffsetIdx_</code> 并让 <code>combineOffset_[minExp]++</code></td><td>专家收 token 数</td></tr>
+<tr><td class="step">65</td><td>第三遍</td><td><code>combineOffset_</code> 全专家前缀和</td><td>专家累计偏移</td></tr>
+<tr><td class="step">66</td><td>第四遍</td><td>填充 <code>outerOffsetLt_</code>：<code>preTokenCnt - preServerCnt + combineOffsetIdx_ + serverBaseCnt</code></td><td>每 (token,server) 的输出偏移</td></tr>
+<tr><td class="step">67</td><td>第五遍</td><td><code>outerCntLt_</code> 前缀和</td><td>每 token 的输出行累计</td></tr>
+<tr><td class="step">68</td><td>写回</td><td><code>TransOuterToEpRecvCountsOutGM</code> 写 outerCnt / outerOffset</td><td>combine 外层归约索引</td></tr>
+</table>
+
+<h2 id="c7">C7 Win2Ipc：从窗口取 token，按专家写 IPC（步骤 69–82）</h2>
+<table>
+<tr><th>#</th><th>动作</th><th>细节</th><th>产出 / 失败</th></tr>
+<tr><td class="step">69</td><td>核分工</td><td><code>coresPerServer = (aivNum_ - serverNum_ - 1) / serverNum_</code>；<code>logicAivId = aivId_ - serverNum_ - 1</code></td><td>每源 server 一组核</td></tr>
+<tr><td class="step">70</td><td>源 server</td><td><code>formServerId = logicAivId / coresPerServer</code></td><td>本组负责一个源 server</td></tr>
+<tr><td class="step">71</td><td>专家区间</td><td><code>expStartId = serverId_*SERVER_RANK_SIZE*localMoeExpertNum_</code></td><td>本 server 的专家范围</td></tr>
+<tr><td class="step">72</td><td>取 token</td><td>本 server：<code>GetSelfServerTokenInfo</code> 读 <code>WindowOut</code>；其他：<code>GetArrivedTokenInfo</code> 轮询 <code>WindowIn</code> 的 flag</td><td>状态 <code>WAIT/ARRIVAL/FINISH/SKIP</code></td></tr>
+<tr><td class="step">73</td><td>奇偶分工</td><td><code>justExpInfo = (tokenIdx % coresPerServer != logicAivId % coresPerServer)</code>：一半核只读专家信息，一半核搬整条记录</td><td>减少重复搬运</td></tr>
+<tr><td class="step">74</td><td>逐专家分发</td><td><code>SendTokenToIpc</code>：对 token 的 k 个 expert，落在 <code>[expStartId,expEndId)</code> 的才发</td><td>—</td></tr>
+<tr><td class="step">75</td><td>目标 rank</td><td><code>GetExpRank(expertId) = expertId / localMoeExpertNum_</code></td><td>专家所属 rank</td></tr>
+<tr><td class="step">76</td><td>目标偏移</td><td>expert 段 <code>(expertId%localMoe)*worldSize_*rankSizeOnIpc_</code> + server 段 <code>formServerId*SERVER_RANK_SIZE*rankSizeOnIpc_</code> + rank 段 <code>(rankId_%16)*rankSizeOnIpc_</code> + token 位 <code>tokenStructLen_*targetTokenIdx</code></td><td>IPC 目标地址</td></tr>
+<tr><td class="step">77</td><td>写 IPC</td><td><code>DataCopy</code> 到 <code>shareIPCAddrsGM_[targetRankId%16] + IPC_DATA_OFFSET + targetOffset</code></td><td>owner 的输入区</td></tr>
+<tr><td class="step">78</td><td>本 rank 计数</td><td><code>tokenNumPerExp_(localExpIdx*FLAG_CNT)++</code></td><td>每专家 token 数</td></tr>
+<tr><td class="step">79</td><td>结束时写计数</td><td><code>WriteTokenNumToIpc</code>：每 <code>coresPerServer</code> 个专家一批，写到目标 rank 的 <code>IPC_TOKEN_CNT_OFFSET</code></td><td>owner 知道收多少</td></tr>
+<tr><td class="step">80</td><td>结束判据</td><td><code>FINISH_STATUS</code> 来自 <code>endOfWrite</code> + 最后 token 标志</td><td>不会漏最后一条</td></tr>
+<tr><td class="step">81</td><td>同步</td><td><code>SyncAll</code>；<code>SetIpcFlag</code> → <code>WaitIpcFlag</code></td><td>全 server 写完</td></tr>
+<tr><td class="step">82</td><td>失败表现</td><td>flag 未写/偏移错 → owner 侧 <code>Ipc2Out</code> 读到 0 或错位</td><td>输出行缺失/串行</td></tr>
+</table>
+
+<h2 id="c8">C8 Ipc2Out 与 CleanUp（步骤 83–92）</h2>
+<table>
+<tr><th>#</th><th>动作</th><th>细节</th><th>产出</th></tr>
+<tr><td class="step">83</td><td>核分工</td><td><code>coresPerExp = aivNum_/localMoeExpertNum_</code>；每专家一组核</td><td>按专家并行</td></tr>
+<tr><td class="step">84</td><td>读计数</td><td>从 IPC 读 <code>tokenCntTensor_</code></td><td>每 (expert,server,rank) 的 token 数</td></tr>
+<tr><td class="step">85</td><td><code>CalculateTokenStatics</code></td><td>稀疏计数累加 + 前缀和</td><td>累计行号</td></tr>
+<tr><td class="step">86</td><td>分 rank</td><td><code>srPreCnt = curExpIdx*srCntPerExp + localAivId*srCntPerCore + srCntPreRemain</code></td><td>本核负责的 rank 段</td></tr>
+<tr><td class="step">87</td><td><code>ProcessTokenData2Out</code></td><td>按 batch 从 IPC 读 token，写 <code>expandXOut</code> 的紧凑行；同时写 weight</td><td>最终 recv 输出</td></tr>
+<tr><td class="step">88</td><td>行偏移</td><td><code>sumTokenCnt</code> 为前面 rank 的累计 token 数</td><td>行号连续</td></tr>
+<tr><td class="step">89</td><td>量化</td><td><code>DynamicQuant</code> 时另写 <code>dynamicScalesOut</code></td><td>可选</td></tr>
+<tr><td class="step">90</td><td>统计输出</td><td><code>aivId_==0</code> 写 <code>epRecvCountsOut</code> 与 <code>expertTokenNumsOut</code></td><td>host 可读</td></tr>
+<tr><td class="step">91</td><td><code>CleanUp</code></td><td><code>bufferId_ ^= 1</code>（DCCI 写回）；清 token 结束标志与写状态</td><td>下一轮可复用</td></tr>
+<tr><td class="step">92</td><td>结束</td><td><code>PipeBarrier</code> + <code>SyncAll</code></td><td>kernel 退出</td></tr>
+</table>
+
+<h2 id="c9">C9 combine 的对称路径（<code>moe_distribute_combine_v2_layered.h</code>）</h2>
+<table>
+<tr><th>函数</th><th>作用</th><th>与本仓 combine 的对应</th></tr>
+<tr><td><code>InitLayeredAddr</code></td><td>解析窗口/IPC 地址</td><td><code>MakeCombineWindowLayout</code></td></tr>
+<tr><td><code>BuffInit</code> / <code>SplitCoreCal</code></td><td>缓冲与分核</td><td><code>Info</code> 分核</td></tr>
+<tr><td><code>GM2IPC</code> / <code>GM2IPCDispatch</code></td><td>把专家输出搬进 IPC</td><td><code>StageOwnerRowsAndBases</code></td></tr>
+<tr><td><code>WaitIPC</code> / <code>WaitDispatch</code></td><td>等 IPC 与 dispatch 标志</td><td><code>WaitFlag</code> / <code>WaitOwnerReady</code></td></tr>
+<tr><td><code>SumToWindow</code> / <code>SumToWindowAdd</code> / <code>SumToServer</code></td><td>窗口内累加</td><td><code>RunPartialPipeline</code> + <code>FinalizeOutput</code></td></tr>
+<tr><td><code>RDMADataSwitch</code> / <code>AlltoAllServerDispatch</code> / <code>DispatchRDMAToken</code></td><td>跨机 partial 的 RDMA 发送</td><td><code>RunPartialPipeline</code> 的 RDMA 分支</td></tr>
+<tr><td><code>Preload</code> / <code>ToWindowPreload</code></td><td>预取</td><td>本仓无独立预取</td></tr>
+<tr><td><code>InitSelfStatus</code></td><td>状态清零</td><td><code>PublishSourceConsumed</code> 前置</td></tr>
+</table>
+<p class="small">常量：<code>UB_ALIGN_SIZE=32</code>、<code>CACHELINE_SIZE=64</code>（combine layered 头文件）。</p>
+
+<h2 id="diff">C10 与 B（本仓）的差异对照</h2>
+<table>
+<tr><th style="width:150px">维度</th><th>对标仓 ops-transformer</th><th>本仓 a5_layered</th><th>性质</th></tr>
+<tr><td>分层开关</td><td>tiling <code>isLayered</code> → <code>TILINGKEY_ENABLE_HIERARCHY</code></td><td>环境变量 <code>DEEPEP_LAYERED_RANKS_PER_SERVER</code> → <code>layered_mode</code></td><td>同语义，不同开关位置</td></tr>
+<tr><td>角色划分</td><td>AIV 编号硬分：发送核 / 外层核 / IPC 核</td><td><code>DedicatedRoles()</code> 动态判断，再按 server/proxy 分工</td><td>同语义，不同实现</td></tr>
+<tr><td>发送粒度</td><td>逐 token 一个 RDMA WQE</td><td>按 batch / chunk（<code>dispatchChunkPackets=9</code>）发送</td><td>不同机制（本仓更粗粒度）</td></tr>
+<tr><td>记录布局</td><td><code>tokenStructLen_</code>（x + k 个 expert + weight + flag）</td><td><code>recordStride=14400</code> + 独立 PacketMeta/MemberMeta</td><td>同目标，不同布局</td></tr>
+<tr><td>元数据</td><td>token 结构体内嵌 expert 信息；另有 outer/inner 表</td><td>PlanHeader + packetDesc + memberDesc（notify 产出）</td><td>不同机制</td></tr>
+<tr><td>server 内传输</td><td>写 IPC（<code>shareIPCAddrsGM_</code>）</td><td>写对端窗口（<code>CopyPeerBytes</code>）+ owner 扇出</td><td>同语义，不同通道</td></tr>
+<tr><td>跨机传输</td><td><code>AIVRDMAPostSend</code>（<code>qpInfo_</code>）</td><td><code>PostRdmaSend</code>（<code>context_-&gt;aiRMAInfo</code>）</td><td>同语义，不同封装</td></tr>
+<tr><td>同步</td><td><code>magicVal_</code> + token flag + endOfWrite</td><td><code>epoch/phase</code> 组合 flag + <code>DISPATCH_*</code> 阶段</td><td>同语义，不同编码</td></tr>
+<tr><td>输出</td><td><code>Ipc2Out</code> 直接写 compact 行</td><td>owner 按 <code>localExpertOffset+expertRow</code> 写</td><td>同目标</td></tr>
+<tr><td>combine 索引</td><td>inner/outer 两套表</td><td>notify 行基址 + combine 自身分片</td><td>不同机制</td></tr>
+<tr><td>诊断</td><td>无本仓这套逐跳 <code>[ln]</code> 探针</td><td><code>planv/bchk/rmem/snap/aaddr</code> 等</td><td>无对标，自研</td></tr>
+</table>
+
+<div class="note">
+<b>不评价优劣。</b>对标仓是“逐 token RDMA + IPC 扇出”，本仓是“批量 RDMA + 窗口直写 + owner 扇出”。两者在“跨机用 RDMA、机内用本地通道”这一点上一致；差异主要在粒度、元数据组织与同步编码。
+</div>
+
+<p class="small">下一步：<a href="D-values-next.html">D · 常量推导与后续操作</a></p>
+</main>
+</div>
+</body>
+</html>
