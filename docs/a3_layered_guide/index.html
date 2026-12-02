@@ -37,11 +37,12 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
 <nav>
   <h3>文档</h3>
   <a href="index.html">索引（本页）</a>
-  <a href="00-report.html">汇报版</a>
-  <a href="A-changes.html">A · 改动总结</a>
-  <a href="B-pipeline.html">B · 本仓全链路</a>
-  <a href="C-reference.html">C · 对标仓实现</a>
-  <a href="D-values-next.html">D · 常量与后续</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
   <h3>快速跳转</h3>
   <a href="#terms">术语表</a>
   <a href="#arch">平台与目录对应</a>
@@ -52,13 +53,20 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
 <div class="sub">本仓 <code>sgl-kernel-npu</code> · 分支 <code>a5_layered</code> · 基线 <code>2020900</code>（2026-10-29）· 对标仓 <code>ops-transformer</code>（本地副本）</div>
 
 <div class="card">
-<b>这套文档回答四个问题</b>
+<b>建议阅读顺序</b>
 <ol style="margin:8px 0 0 18px;padding:0">
-<li>相比 fork 时，我改了什么，每处为什么改（A）</li>
-<li>执行 <code>rebuild_deepep.sh &amp;&amp; run_a3_layered.sh</code> 之后，各层到底做了什么（B）</li>
-<li>Ops-transformer 的 A3 分层是怎么实现的、和我的差异在哪（C）</li>
-<li>关键常量怎么推出来、下一步该做什么（D）</li>
+<li><a href="00-report.html">00 · 汇报版</a>：结论、进度、阻塞、下一步（早会 3 分钟）</li>
+<li><a href="C-reference.html">01 · 对标仓怎么实现</a>：先把 ops-transformer 的 A3 分层完整路线走一遍</li>
+<li><a href="02-baseline-gap.html">02 · 基线缺什么</a>：fork 点 <code>2020900</code> 已有骨架与 G1–G11 缺口</li>
+<li><a href="A-changes.html">03 · 改了哪一行、为什么</a>：逐段代码说明“做什么 / 为什么这样设置 / 换别的为什么不行”</li>
+<li><a href="B-pipeline.html">04 · 本仓全链路</a>：这些代码在真实运行链路中的先后位置</li>
+<li><a href="D-values-next.html">05 · 常量与后续</a>：常量推导、验收判据、失败排查</li>
 </ol>
+</div>
+
+<div class="card">
+<b>为什么按这个顺序</b>
+<p style="margin:8px 0 0">先建立“正确实现的参照系”（01），才知道基线哪里没写完（02）；知道缺口之后，逐段看改动才有落点（03）；改动只有放回执行链路里才能判断前后依赖（04）；最后用常量推导和验收判据收口（05）。</p>
 </div>
 
 <h2 id="terms">术语表（先定义，后使用）</h2>
@@ -89,10 +97,11 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
 <h2>文档索引</h2>
 <div class="grid">
 <div class="card"><b><a href="00-report.html">00 · 汇报版</a></b><div class="small">结论、进度、阻塞、下一步。适合早会 3 分钟讲完。</div></div>
-<div class="card"><b><a href="A-changes.html">A · 改动总结</a></b><div class="small">76 个提交按 5 阶段分组；18 个文件逐项；行为级改动的六列四要素表；与对标仓的映射矩阵。</div></div>
-<div class="card"><b><a href="B-pipeline.html">B · 本仓全链路</a></b><div class="small">从 shell 到 kernel 的 100 余步：脚本、Python 测试、aclnn、tiling、plan、notify、dispatch 三流水线、combine、校验。</div></div>
-<div class="card"><b><a href="C-reference.html">C · 对标仓实现</a></b><div class="small">ops-transformer A3 分层：入口选择、ReorderTokens、SendDataToServer、IPC 扇出、combine 对称路径；与 B 的差异对照表。</div></div>
-<div class="card"><b><a href="D-values-next.html">D · 常量与后续</a></b><div class="small">14400 / 800 / 922400 / 925344 等常量逐个推导；易误解点；基于对标的后续操作清单。</div></div>
+<div class="card"><b><a href="C-reference.html">01 · 对标仓怎么实现</a></b><div class="small">ops-transformer A3 分层完整路线：入口选择、ReorderTokens、SendDataToServer、IPC 扇出、Ipc2Out、combine 对称；92 步 + 与本仓的差异对照。</div></div>
+<div class="card"><b><a href="02-baseline-gap.html">02 · 基线缺什么</a></b><div class="small">fork 点 <code>2020900</code> 已有什么；G1–G11 十一项缺口（tiling、窗口地址、扇出、16MB、边界、flush、可观测性、脚手架）；建议修复顺序。</div></div>
+<div class="card"><b><a href="A-changes.html">03 · 改了哪一行、为什么</a></b><div class="small">G1–G11 逐组：位置 / 代码 / 做什么 / 为什么这样设置 / 换别的为什么不行；76 提交演化与 18 文件清单。</div></div>
+<div class="card"><b><a href="B-pipeline.html">04 · 本仓全链路</a></b><div class="small">从 shell 到 kernel 的 120+ 步：脚本、Python 测试、aclnn、tiling、plan、notify、dispatch 三流水线、combine、校验。</div></div>
+<div class="card"><b><a href="D-values-next.html">05 · 常量与后续</a></b><div class="small">14400 / 800 / 922400 / 925344 等常量逐个推导；易误解点；验收判据与后续操作清单。</div></div>
 </div>
 
 <h2 id="rules">严谨性约定</h2>

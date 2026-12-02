@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>C · 对标仓 ops-transformer 的 A3 分层实现</title>
+<title>01 · 对标仓 ops-transformer 的 A3 分层实现（先读）</title>
 <style>
 :root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
 *{box-sizing:border-box}
@@ -37,33 +37,52 @@ td.who{width:140px}
 <nav>
   <h3>文档</h3>
   <a href="index.html">索引</a>
-  <a href="00-report.html">汇报版</a>
-  <a href="A-changes.html">A · 改动总结</a>
-  <a href="B-pipeline.html">B · 本仓全链路</a>
-  <a href="C-reference.html">C · 对标仓实现</a>
-  <a href="D-values-next.html">D · 常量与后续</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现（本页）</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
   <h3>本页跳转</h3>
-  <a href="#c0">C0 入口与文件</a>
-  <a href="#c1">C1 Init</a>
-  <a href="#c2">C2 ReorderTokens</a>
-  <a href="#c3">C3 角色划分</a>
-  <a href="#c4">C4 跨机发送</a>
-  <a href="#c5">C5 内层归约</a>
-  <a href="#c6">C6 外层表</a>
-  <a href="#c7">C7 IPC 扇出</a>
-  <a href="#c8">C8 标志与收尾</a>
-  <a href="#c9">C9 combine 对称</a>
-  <a href="#diff">C10 与 B 的差异</a>
+  <a href="#c0">01.0 入口与文件</a>
+  <a href="#c1">01.1 Init</a>
+  <a href="#c2">01.2 ReorderTokens</a>
+  <a href="#c3">01.3 角色划分</a>
+  <a href="#c4">01.4 跨机发送</a>
+  <a href="#c5">01.5 内层归约</a>
+  <a href="#c6">01.6 外层表</a>
+  <a href="#c7">01.7 IPC 扇出</a>
+  <a href="#c8">01.8 标志与收尾</a>
+  <a href="#c9">01.9 combine 对称</a>
+  <a href="#diff">01.10 与 04 的差异</a>
 </nav>
 <main>
-<h1>C · 对标仓 <code>ops-transformer</code> 的 A3 分层实现</h1>
+<h1>01 · 对标仓 <code>ops-transformer</code> 的 A3 分层实现（先读）</h1>
 <div class="sub">本地副本 <code>D:\trae_codes\ops\ops-transformer</code> · <code>mc2/moe_distribute_dispatch_v2</code>（dispatch）与 <code>mc2/moe_distribute_combine_v2</code>（combine）· <code>op_kernel/arch22/</code></div>
+
+<div class="note">
+<b>本页是阅读起点。</b>先在这里看清对标仓 A3 分层的完整路线（入口 → Init → ReorderTokens → 角色划分 → SendDataToServer → 内层/外层 reduce 表 → Win2Ipc → Ipc2Out → CleanUp → combine 对称），再去看 <a href="02-baseline-gap.html">02 · 基线缺什么</a>、<a href="A-changes.html">03 · 改了哪一行、为什么</a>。这样每一处改动都能落回“对标仓在哪一步做了什么、我这一行补的是哪一段”。
+</div>
+
+<div class="card">
+<b>对标仓 A3 分层路线鸟瞰（dispatch）</b>
+<ol style="margin:8px 0 0 18px;padding:0">
+<li><b>选路</b>：<code>tiling_arch22.cpp</code> 由 <code>isLayered</code> 产出 <code>TILINGKEY_ENABLE_HIERARCHY</code>，<code>moe_distribute_dispatch_v2_a3.cpp</code> 据此实例化 <code>MoeDistributeDispatchV2Layered</code>。</li>
+<li><b>准备</b>：<code>Init</code> 取 <code>qpInfo_</code>（AiRMA QP/键表）、IPC 地址表、token 结构偏移与窗口半区。</li>
+<li><b>重排</b>：<code>ReorderTokens</code> 把本 rank 的 token 与命中的 k 个专家拼成一条可发送的紧凑记录，写进本 rank 的 <code>WindowOut</code>。</li>
+<li><b>分工</b>：<code>aivId &lt; serverNum</code> 负责“源 server → 目标 server 的同号 proxy”跨机发送；<code>aivId == serverNum</code> 负责外层 reduce 表；其余 AIV 负责 <code>Win2Ipc</code> 的 server 内扇出。</li>
+<li><b>跨机</b>：<code>SendDataToServer</code> 用 <code>AIVRDMAPostSend</code>（WQE + 门铃，RDMA write over RoCE）把整段记录写到目标 server 同号 rank 的窗口。</li>
+<li><b>机内</b>：<code>Win2Ipc</code> 从落地窗口取 token，按专家经 IPC 共享内存直写到本 server 各 owner 核；<code>SetIpcFlag / WaitIpcFlag</code> 做完成同步。</li>
+<li><b>落地</b>：<code>Ipc2Out</code> 按 <code>expertTokenNums</code> 前缀和写紧凑输出；<code>CleanUp</code> 翻转 <code>bufferId_</code>、推进 magic。</li>
+</ol>
+<div class="small" style="margin-top:8px">combine 是镜像路线：<code>GM2IPC → WaitIPC → SumToWindow → WaitDispatch → SumToServer → ...</code>，详见 01.9。</div>
+</div>
 
 <div class="note">
 对标仓没有与本仓同名的 <code>test_internode_a3.py</code>。本页按“<b>假设存在一个等价的 A3 分层测试</b>”来组织：入口用其 <code>tests/st/aclnnMoeDistributeDispatchV2/executor_aclnnMoeDistributeDispatchV2.py</code> 与 <code>tests/st/moe_distribute_dispatch_v2_test_utils.py</code> 的调用方式，kernel 侧严格按其 <code>arch22</code> 源码描述。凡“假设/推断”会标注。
 </div>
 
-<h2 id="c0">C0 入口选择与文件（步骤 1–10）</h2>
+<h2 id="c0">01.0 入口选择与文件（步骤 1–10）</h2>
 <table>
 <tr><th>#</th><th>位置</th><th>内容</th><th>结果 / 说明</th></tr>
 <tr><td class="step">1</td><td><code>moe_distribute_dispatch_v2_a3.cpp</code> 第 13 行</td><td>注释 “A3 (arch22) kernel entry”</td><td>确认 A3 走 arch22</td></tr>
@@ -78,7 +97,7 @@ td.who{width:140px}
 <tr><td class="step">10</td><td>host</td><td>aclnn 参数：epWorldSize、epRankId、moeExpertNum、globalBs、expertTokenNumsType 等</td><td>与 kernel tiling 对齐</td></tr>
 </table>
 
-<h2 id="c1">C1 Init：RDMA 表、IPC 地址、token 结构（步骤 11–22）</h2>
+<h2 id="c1">01.1 Init：RDMA 表、IPC 地址、token 结构（步骤 11–22）</h2>
 <table>
 <tr><th>#</th><th>函数 / 成员</th><th>动作</th><th>产出</th><th>备注</th></tr>
 <tr><td class="step">11</td><td><code>SetTilingDataAndCal</code></td><td>从 tiling 读 axisBS、axisK、axisH、serverNum、serverId、rankId、aivNum、localMoeExpertNum</td><td>内核参数</td><td>与 <code>globalBs</code>、<code>MAX_BS_NUM</code> 一起决定容量</td></tr>
@@ -95,7 +114,7 @@ td.who{width:140px}
 <tr><td class="step">22</td><td><code>readStatusGMTensor_</code></td><td>对端“读完/可复用”状态</td><td>回收判据</td><td>与 <code>END_OF_WRITE_FLAG_VALUE</code> 配合</td></tr>
 </table>
 
-<h2 id="c2">C2 ReorderTokens：把 token 拼成可发送的记录（步骤 23–30）</h2>
+<h2 id="c2">01.2 ReorderTokens：把 token 拼成可发送的记录（步骤 23–30）</h2>
 <table>
 <tr><th>#</th><th>函数</th><th>动作</th><th>产出</th><th>备注</th></tr>
 <tr><td class="step">23</td><td><code>TokenActiveMaskCal</code>（可选）</td><td>读 <code>xActiveMask</code> 求和得到有效 token 数</td><td><code>activeMaskBsCnt_</code></td><td>不启用 mask 时等于 <code>axisBS_</code></td></tr>
@@ -108,7 +127,7 @@ td.who{width:140px}
 <tr><td class="step">30</td><td><code>SyncAll&lt;true&gt;</code></td><td>全部 AIV 完成重排</td><td>进入角色划分</td><td>无此同步会读到半成品</td></tr>
 </table>
 
-<h2 id="c3">C3 角色划分（步骤 31–36）</h2>
+<h2 id="c3">01.3 角色划分（步骤 31–36）</h2>
 <div class="note">对标仓按 AIV 编号硬分三类角色，这是其分层实现的核心结构：</div>
 <table>
 <tr><th>#</th><th>角色</th><th>条件</th><th>职责</th><th>函数</th></tr>
@@ -120,7 +139,7 @@ td.who{width:140px}
 <tr><td class="step">36</td><td><code>WaitIpcFlag</code></td><td>同样前 <code>SERVER_RANK_SIZE</code> 个核</td><td>轮询到 <code>&gt;= magicVal_</code></td><td>全部 peer 写完才继续</td></tr>
 </table>
 
-<h2 id="c4">C4 SendDataToServer：跨机 RDMA 写（步骤 37–48）</h2>
+<h2 id="c4">01.4 SendDataToServer：跨机 RDMA 写（步骤 37–48）</h2>
 <table>
 <tr><th>#</th><th>动作</th><th>细节</th><th>对应本仓实现</th></tr>
 <tr><td class="step">37</td><td>算目标 rank</td><td><code>dstRankId = rankId_ % SERVER_RANK_SIZE + dstServerId * SERVER_RANK_SIZE</code>：同号 proxy</td><td><code>rank = dstServer*ranksPerServer + rankInServer</code></td></tr>
@@ -137,7 +156,7 @@ td.who{width:140px}
 <tr><td class="step">48</td><td>server 内</td><td>不走 RDMA：直接读本 server 的 <code>WindowOut</code>（<code>GetSelfServerTokenInfo</code>）</td><td>走 <code>CopyPeerBytes</code> 本地拷贝</td></tr>
 </table>
 
-<h2 id="c5">C5 CreateInnerReduceInfo：内层 reduce 表（步骤 49–60）</h2>
+<h2 id="c5">01.5 CreateInnerReduceInfo：内层 reduce 表（步骤 49–60）</h2>
 <table>
 <tr><th>#</th><th>动作</th><th>细节</th><th>产出</th></tr>
 <tr><td class="step">49</td><td>收集到达 token</td><td>循环：本 server 用 <code>GetSelfServerTokenInfo</code>（读 <code>windowOutGM_</code>）；其他 server 用 <code>GetArrivedTokenInfo</code>（轮询 <code>windowInGM_</code> 的 token flag，检查 <code>SHOULD_SEND_FLAG_VALUE</code> / <code>END_OF_WRITE_FLAG_VALUE</code>）</td><td>只取专家信息（<code>justExpInfo</code>）</td></tr>
@@ -154,7 +173,7 @@ td.who{width:140px}
 <tr><td class="step">60</td><td>边界</td><td><code>moeExpertNumInServer_ * realBS</code> 的 scratch 大小</td><td>超出会越界</td></tr>
 </table>
 
-<h2 id="c6">C6 CreateOuterReduceInfo：外层表（步骤 61–68）</h2>
+<h2 id="c6">01.6 CreateOuterReduceInfo：外层表（步骤 61–68）</h2>
 <table>
 <tr><th>#</th><th>动作</th><th>细节</th><th>产出</th></tr>
 <tr><td class="step">61</td><td>单核执行</td><td>仅 <code>aivId_ == serverNum_</code></td><td>避免竞争</td></tr>
@@ -167,7 +186,7 @@ td.who{width:140px}
 <tr><td class="step">68</td><td>写回</td><td><code>TransOuterToEpRecvCountsOutGM</code> 写 outerCnt / outerOffset</td><td>combine 外层归约索引</td></tr>
 </table>
 
-<h2 id="c7">C7 Win2Ipc：从窗口取 token，按专家写 IPC（步骤 69–82）</h2>
+<h2 id="c7">01.7 Win2Ipc：从窗口取 token，按专家写 IPC（步骤 69–82）</h2>
 <table>
 <tr><th>#</th><th>动作</th><th>细节</th><th>产出 / 失败</th></tr>
 <tr><td class="step">69</td><td>核分工</td><td><code>coresPerServer = (aivNum_ - serverNum_ - 1) / serverNum_</code>；<code>logicAivId = aivId_ - serverNum_ - 1</code></td><td>每源 server 一组核</td></tr>
@@ -186,7 +205,7 @@ td.who{width:140px}
 <tr><td class="step">82</td><td>失败表现</td><td>flag 未写/偏移错 → owner 侧 <code>Ipc2Out</code> 读到 0 或错位</td><td>输出行缺失/串行</td></tr>
 </table>
 
-<h2 id="c8">C8 Ipc2Out 与 CleanUp（步骤 83–92）</h2>
+<h2 id="c8">01.8 Ipc2Out 与 CleanUp（步骤 83–92）</h2>
 <table>
 <tr><th>#</th><th>动作</th><th>细节</th><th>产出</th></tr>
 <tr><td class="step">83</td><td>核分工</td><td><code>coresPerExp = aivNum_/localMoeExpertNum_</code>；每专家一组核</td><td>按专家并行</td></tr>
@@ -201,7 +220,7 @@ td.who{width:140px}
 <tr><td class="step">92</td><td>结束</td><td><code>PipeBarrier</code> + <code>SyncAll</code></td><td>kernel 退出</td></tr>
 </table>
 
-<h2 id="c9">C9 combine 的对称路径（<code>moe_distribute_combine_v2_layered.h</code>）</h2>
+<h2 id="c9">01.9 combine 的对称路径（<code>moe_distribute_combine_v2_layered.h</code>）</h2>
 <table>
 <tr><th>函数</th><th>作用</th><th>与本仓 combine 的对应</th></tr>
 <tr><td><code>InitLayeredAddr</code></td><td>解析窗口/IPC 地址</td><td><code>MakeCombineWindowLayout</code></td></tr>
@@ -215,7 +234,7 @@ td.who{width:140px}
 </table>
 <p class="small">常量：<code>UB_ALIGN_SIZE=32</code>、<code>CACHELINE_SIZE=64</code>（combine layered 头文件）。</p>
 
-<h2 id="diff">C10 与 B（本仓）的差异对照</h2>
+<h2 id="diff">01.10 与 04（本仓）的差异对照</h2>
 <table>
 <tr><th style="width:150px">维度</th><th>对标仓 ops-transformer</th><th>本仓 a5_layered</th><th>性质</th></tr>
 <tr><td>分层开关</td><td>tiling <code>isLayered</code> → <code>TILINGKEY_ENABLE_HIERARCHY</code></td><td>环境变量 <code>DEEPEP_LAYERED_RANKS_PER_SERVER</code> → <code>layered_mode</code></td><td>同语义，不同开关位置</td></tr>
@@ -235,7 +254,7 @@ td.who{width:140px}
 <b>不评价优劣。</b>对标仓是“逐 token RDMA + IPC 扇出”，本仓是“批量 RDMA + 窗口直写 + owner 扇出”。两者在“跨机用 RDMA、机内用本地通道”这一点上一致；差异主要在粒度、元数据组织与同步编码。
 </div>
 
-<p class="small">下一步：<a href="D-values-next.html">D · 常量推导与后续操作</a></p>
+<p class="small">下一步：<a href="02-baseline-gap.html">02 · clone 下来的基线缺什么</a> → <a href="A-changes.html">03 · 改了哪一行、为什么</a> ｜ 全链路见 <a href="B-pipeline.html">04</a></p>
 </main>
 </div>
 </body>

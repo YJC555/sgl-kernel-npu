@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>B · 本仓全链路（A3 layered）</title>
+<title>04 · 本仓全链路（A3 layered）</title>
 <style>
 :root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
 *{box-sizing:border-box}
@@ -39,11 +39,12 @@ td.small{width:150px}
 <nav>
   <h3>文档</h3>
   <a href="index.html">索引</a>
-  <a href="00-report.html">汇报版</a>
-  <a href="A-changes.html">A · 改动总结</a>
-  <a href="B-pipeline.html">B · 本仓全链路</a>
-  <a href="C-reference.html">C · 对标仓实现</a>
-  <a href="D-values-next.html">D · 常量与后续</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路（本页）</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
   <h3>本页跳转</h3>
   <a href="#m0">M0 命令与两个节点</a>
   <a href="#m1">M1 编译安装</a>
@@ -57,11 +58,11 @@ td.small{width:150px}
   <a href="#m9">M9 日志与判读</a>
 </nav>
 <main>
-<h1>B · 本仓全链路分步（A3 分层）</h1>
+<h1>04 · 本仓全链路分步（A3 分层）</h1>
 <div class="sub">输入：<code>./scripts/rebuild_deepep.sh &amp;&amp; HCCL_SOCKET_IFNAME=enp196s0f0 RANK=0 RANK0_IP=61.47.19.68 NUM_TOKENS=64 HCCL_BUFFSIZE=2048 HCCL_LOGIC_SUPERPOD_ID=1 HCCL_OP_EXPANSION_MODE=AIV ./scripts/run_a3_layered.sh</code>（从节点把 <code>RANK=0</code> 换成 <code>RANK=1</code>，先启动从节点）</div>
 
 <div class="note">
-本页只描述 <b>本仓</b> <code>a5_layered</code> 分支上的实现（HEAD <code>3cd5754</code>）。每一步给出：执行方 / 输入 / 动作 / 产出 / 依赖与失败表现。标记规则见 <a href="index.html#rules">索引页严谨性约定</a>：<span class="tag t-ok">已证实</span> 有源码或日志证据；<span class="tag t-inf">推断</span> 由相邻证据推得；<span class="tag t-tbd">待验证</span> 依赖尚未执行的那一次运行。
+本页只描述 <b>本仓</b> <code>a5_layered</code> 分支上的实现（HEAD <code>3cd5754</code>）。阅读顺序上它排在 <a href="C-reference.html">01 对标实现</a>、<a href="02-baseline-gap.html">02 基线差距</a>、<a href="A-changes.html">03 逐代码改动</a> 之后：先知道“应该怎样”，再知道“原来缺什么、我补了什么”，最后看这些代码在真实运行链路里的先后位置。每一步给出：执行方 / 输入 / 动作 / 产出 / 依赖与失败表现。标记规则见 <a href="index.html#rules">索引页严谨性约定</a>：<span class="tag t-ok">已证实</span> 有源码或日志证据；<span class="tag t-inf">推断</span> 由相邻证据推得；<span class="tag t-tbd">待验证</span> 依赖尚未执行的那一次运行。
 </div>
 
 <h2 id="m0">M0 两节点与命令时序（步骤 1–8）</h2>
@@ -144,7 +145,7 @@ td.small{width:150px}
 <tr><td class="step">55</td><td class="who">Python 测试</td><td>topk_weights</td><td>float32 [64,8]，随机或归一化</td><td>权重输入</td><td>dtype 非 float 会被 C++ 断言</td></tr>
 <tr><td class="step">56</td><td class="who">Python 测试</td><td>num_tokens_per_rank 等</td><td>构造 dispatch 参数并调用 <code>buffer.dispatch</code></td><td>进入 C++ dispatch</td><td>缺失参数由默认值补齐</td></tr>
 <tr><td class="step">57</td><td class="who">C++ dispatch</td><td>x 形状</td><td>校验 <code>num_tokens == topk_weights.size(0)</code>、dtype 为 bf16/fp16、layered 不支持量化</td><td>断言通过</td><td>量化输入 → 直接断言退出</td></tr>
-<tr><td class="step">58</td><td class="who">C++ dispatch</td><td><code>round=1</code>, <code>per_round_tokens=64</code></td><td><code>max_bs=64</code>、<code>slots_per_server=64</code></td><td>本轮容量</td><td>与窗口常量推导一致，见 <a href="D-values-next.html">D 页</a></td></tr>
+<tr><td class="step">58</td><td class="who">C++ dispatch</td><td><code>round=1</code>, <code>per_round_tokens=64</code></td><td><code>max_bs=64</code>、<code>slots_per_server=64</code></td><td>本轮容量</td><td>与窗口常量推导一致，见 <a href="D-values-next.html">05 页</a></td></tr>
 </table>
 
 <h2 id="m5">M5 dispatch 主机侧：先 notify 再 dispatch（步骤 59–72）</h2>
@@ -259,14 +260,14 @@ td.small{width:150px}
 </table>
 
 <div class="note">
-<b>关于 507035 的当前状态：</b>修复已提交 <code>3cd5754</code>（发送前 <code>cacheWriteThrough</code> + <code>badmc</code>/上界防护 + <code>snap</code> 探针），<b>尚未运行验证</b>。本页描述的“发送前 flush”“防护跳过非法成员”是代码现状，不代表问题已在运行中确认解决。验证判据见 <a href="D-values-next.html">D 页 · 后续操作</a>。
+<b>关于 507035 的当前状态：</b>修复已提交 <code>3cd5754</code>（发送前 <code>cacheWriteThrough</code> + <code>badmc</code>/上界防护 + <code>snap</code> 探针），<b>尚未运行验证</b>。本页描述的“发送前 flush”“防护跳过非法成员”是代码现状，不代表问题已在运行中确认解决。验证判据见 <a href="D-values-next.html">05 页 · 后续操作</a>。
 </div>
 
 <div class="note">
 <b>链路边界（避免误读）：</b>跨超节点是 <b>RDMA write over RoCE</b>（<code>PostRdmaSend</code> 构造 WQE + 门铃）；超节点内是 <b>窗口直写 / HCCS 本地拷贝</b>（<code>CopyPeerBytes</code>）；扇出同样是本地拷贝。不存在“全链路 RDMA”。
 </div>
 
-<p class="small">下一步：<a href="C-reference.html">C · 对标仓 ops-transformer 的 A3 分层实现（同粒度）</a> → <a href="D-values-next.html">D · 常量推导与后续操作</a></p>
+<p class="small">下一步：<a href="D-values-next.html">05 · 常量推导与后续操作</a> ｜ 回看 <a href="C-reference.html">01 · 对标实现</a> / <a href="02-baseline-gap.html">02 · 基线差距</a> / <a href="A-changes.html">03 · 逐代码改动</a></p>
 </main>
 </div>
 </body>

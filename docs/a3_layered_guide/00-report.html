@@ -38,11 +38,12 @@ li{margin:4px 0}
 <nav>
   <h3>文档</h3>
   <a href="index.html">索引</a>
-  <a href="00-report.html">汇报版</a>
-  <a href="A-changes.html">A · 改动总结</a>
-  <a href="B-pipeline.html">B · 本仓全链路</a>
-  <a href="C-reference.html">C · 对标仓实现</a>
-  <a href="D-values-next.html">D · 常量与后续</a>
+  <a href="00-report.html">00 · 汇报版（本页）</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
 </nav>
 <main>
 <h1>00 · A3 分层通信（layered）进度汇报</h1>
@@ -105,7 +106,7 @@ li{margin:4px 0}
 <h2>5. 风险与阻塞</h2>
 <table>
 <tr><th style="width:170px">风险</th><th>影响</th><th>应对</th></tr>
-<tr><td>507035 未验证</td><td>可能仍偶发，长稳测试不通过</td><td>按 D 页判据跑：无 trap、<code>rmem ms==mx</code>、<code>snap pre==post</code>、无 <code>badmc/badexp/badrow</code></td></tr>
+<tr><td>507035 未验证</td><td>可能仍偶发，长稳测试不通过</td><td>按 05 页判据跑：无 trap、<code>rmem ms==mx</code>、<code>snap pre==post</code>、无 <code>badmc/badexp/badrow</code></td></tr>
 <tr><td>窗口容量</td><td><code>HCCL_BUFFSIZE</code> 不足会断言</td><td>64 token 用 2048MB；放大 token 时同步调大</td></tr>
 <tr><td>日志截断</td><td>每核 printf 环形缓冲小，早期行会丢</td><td>按块号升序看；关键行在 aiv0 头部时需用完整日志</td></tr>
 <tr><td>两节点版本不一致</td><td>结论不可信</td><td>运行前两节点 <code>git log -1</code> 对齐，确认 .so 时间戳</td></tr>
@@ -115,8 +116,8 @@ li{margin:4px 0}
 <ol>
 <li>两节点同步到 <code>3cd5754</code>，<code>./scripts/rebuild_deepep.sh -c</code> 全量重编（确认清 <code>kernel_meta</code>）。</li>
 <li>从节点先起、主节点后起，保持 <code>NUM_TOKENS=64</code>、<code>HCCL_BUFFSIZE=2048</code> 跑一轮。</li>
-<li>按 D7 的 7 条判据验收；重点看 <code>bchk</code> 与 <code>rmem</code> 的 <code>ms/mx</code> 是否相等、<code>snap pre==post</code>。</li>
-<li>通过后放大到 <code>NUM_TOKENS=1024/2048</code> 做长稳；再按对标仓逐函数对照（C 页）补差异。</li>
+<li>按 05 页（验收判据）的 7 条判据验收；重点看 <code>bchk</code> 与 <code>rmem</code> 的 <code>ms/mx</code> 是否相等、<code>snap pre==post</code>。</li>
+<li>通过后放大到 <code>NUM_TOKENS=1024/2048</code> 做长稳；再按对标仓逐函数对照（01 页）补差异。</li>
 <li>整理最终结论与提交记录，更新本套文档的“待验证”标记。</li>
 </ol>
 
@@ -127,10 +128,11 @@ li{margin:4px 0}
 <h2>7. 文档索引</h2>
 <table>
 <tr><th>文档</th><th>内容</th></tr>
-<tr><td><a href="A-changes.html">A · 改动总结</a></td><td>76 提交分阶段、18 文件 diffstat、行为级四要素表、与对标仓映射</td></tr>
-<tr><td><a href="B-pipeline.html">B · 本仓全链路</a></td><td>从 shell 到 kernel 的 120+ 步，每步输入/动作/产出/失败表现</td></tr>
-<tr><td><a href="C-reference.html">C · 对标仓实现</a></td><td>ops-transformer 的 A3 分层同粒度分步与差异对照</td></tr>
-<tr><td><a href="D-values-next.html">D · 常量与后续</a></td><td>布局常量推导、易误解点、验收判据、失败排查顺序</td></tr>
+<tr><td><a href="C-reference.html">01 · 对标仓怎么实现</a></td><td>ops-transformer 的 A3 分层完整路线（先读）：入口、ReorderTokens、跨机发送、IPC 扇出、Ipc2Out、combine 对称</td></tr>
+<tr><td><a href="02-baseline-gap.html">02 · 基线缺什么</a></td><td>fork 点 <code>2020900</code> 已有什么、G1–G11 十一项缺口、修复顺序</td></tr>
+<tr><td><a href="A-changes.html">03 · 改了哪一行、为什么</a></td><td>G1–G11 逐组代码：位置 / 代码 / 做什么 / 为什么这样设置 / 换别的为什么不行；76 提交与 18 文件</td></tr>
+<tr><td><a href="B-pipeline.html">04 · 本仓全链路</a></td><td>从 shell 到 kernel 的 120+ 步，每步输入/动作/产出/失败表现</td></tr>
+<tr><td><a href="D-values-next.html">05 · 常量与后续</a></td><td>布局常量推导、易误解点、验收判据、失败排查顺序</td></tr>
 </table>
 
 <p class="small">生成时间：2026-12-02 · 本地 HEAD <code>3cd5754</code> · 所有行号以本地副本为准。</p>
