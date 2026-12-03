@@ -482,7 +482,7 @@ private:
         return DedicatedRoles() ? core : core % ActiveAivNum();
     }
 
-    __aicore__ inline bool HasFlag(uint64_t offset, Phase phase) const
+    __aicore__ inline uint64_t ProbeFlag(uint64_t offset) const
     {
         auto *flag = (__gm__ uint64_t *)((__gm__ uint8_t *)comm_.WindowIn(info_.epRankId) + offset);
         GlobalTensor<uint8_t> source;
@@ -490,7 +490,12 @@ private:
         DataCopyPad(*copyUb_, source, DataCopyExtParams{1U, sizeof(uint64_t), 0U, 0U, 0U},
                     DataCopyPadExtParams<uint8_t>{false, 0U, 0U, 0U});
         SyncFunc<HardEvent::MTE2_S>();
-        return copyUb_->template ReinterpretCast<uint64_t>().GetValue(0) == ComposeFlag(epoch_, phase);
+        return copyUb_->template ReinterpretCast<uint64_t>().GetValue(0);
+    }
+
+    __aicore__ inline bool HasFlag(uint64_t offset, Phase phase) const
+    {
+        return ProbeFlag(offset) == ComposeFlag(epoch_, phase);
     }
 
     __aicore__ inline uint64_t SourcePipelineAddress(uint32_t sourceServer, uint32_t targetServer, uint32_t slot) const
@@ -508,6 +513,12 @@ private:
     {
         auto *local = (__gm__ uint64_t *)(localOut_ + offset);
         CopyPeerFlag(local, ComposeFlag(epoch_, phase));
+        // The ready-flag WQE sources this word from GM, not from the AIV cache;
+        // without the flush the NIC reads the previous invocation's value and
+        // the peer's HasFlag never matches.
+#ifndef __DAV_C310__
+        cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(local), sizeof(uint64_t));
+#endif
         auto *remote = (__gm__ uint64_t *)((__gm__ uint8_t *)comm_.WindowIn(rank) + offset);
         if (rank == info_.epRankId) {
             CopyPeerFlag(remote, ComposeFlag(epoch_, phase));
@@ -687,8 +698,20 @@ private:
         const auto p = MakePlanLayout(info_.bs, info_.maxBs, info_.k, info_.moeExpertNum, info_.epWorldSize,
                                       info_.serverNum, info_.ranksPerServer, 1U, info_.maxBs);
         if (next == 0U) {
-            if (!HasFlag(DispatchReadyAddress(sourceServer, sourceServer_),
-                         Phase::DISPATCH_DATA_READY)) {  // 等待 DISPATCH_DATA_READY
+            const uint64_t readyOffset = DispatchReadyAddress(sourceServer, sourceServer_);
+            if (dbgRflag_ == 0U) {
+                // One-shot probe: dump the raw word this receiver polls. A stale
+                // or absent RDMA flag (seen=0 / old epoch) is then distinguishable
+                // from a wrong epoch/phase composition (seen != expect).
+                const uint64_t seen = ProbeFlag(readyOffset);
+                const uint64_t expect = ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY);
+                DXLOG("[ln] dx rflag aiv=%u src=%u off=%x seen=%x.%x expect=%x.%x\n",
+                      static_cast<uint32_t>(GetBlockIdx()), sourceServer, static_cast<uint32_t>(readyOffset),
+                      static_cast<uint32_t>(seen >> 32U), static_cast<uint32_t>(seen),
+                      static_cast<uint32_t>(expect >> 32U), static_cast<uint32_t>(expect));
+                ++dbgRflag_;
+            }
+            if (!HasFlag(readyOffset, Phase::DISPATCH_DATA_READY)) {  // 等待 DISPATCH_DATA_READY
                 return false;
             }
             const uint32_t sourceRank = sourceServer * info_.ranksPerServer + info_.rankInServer;
@@ -983,6 +1006,11 @@ private:
         const uint64_t readyOffset = DispatchReadyAddress(sourceServer_, destinationServer);
         auto *localFlag = (__gm__ uint64_t *)(localOut_ + readyOffset);
         CopyPeerFlag(localFlag, ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY));
+        // Same as SendFlagToRank: the RDMA WQE reads the flag word from GM, so
+        // it must be written back before the doorbell is rung.
+#ifndef __DAV_C310__
+        cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(localFlag), sizeof(uint64_t));
+#endif
         auto *remoteFlag = (__gm__ uint64_t *)((__gm__ uint8_t *)comm_.WindowIn(dstRank) + readyOffset);
         if (destinationServer == sourceServer_) {
             CopyPeerFlag(remoteFlag, ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY));
@@ -1414,6 +1442,7 @@ private:
     uint32_t dbgBad_{0};
     uint32_t dbgSlot_{0};
     uint32_t dbgPers_{0};
+    uint32_t dbgRflag_{0};
     uint32_t dbgProbe_{0};
     uint32_t dbgSend_{0};
     uint32_t dbgRmem_{0};
