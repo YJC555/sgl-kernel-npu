@@ -140,16 +140,17 @@ private:
             if (seen == Expected(phase)) {
                 break;
             }
-            // One probe per core: a mismatch here is what turns into a 30-50s
-            // silent stall (runtime reports it as a vector core exception), so
-            // name the lane and both values before giving up on the trace.
-            if (polls == (1U << 20U)) {
+            // A mismatch here is what turns into a 30-50s silent stall (the
+            // runtime reports it as a vector core exception). The trace ring
+            // buffer drops older lines, so print periodically: whatever keeps
+            // printing is the lane we are stuck on.
+            ++polls;
+            if ((polls & ((1U << 20U) - 1U)) == 0U) {
                 CXLOG("[ln] cx wait aiv=%u off=%x seen=%x.%x expect=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
                       static_cast<uint32_t>(offset), static_cast<uint32_t>(seen >> 32U),
                       static_cast<uint32_t>(seen), static_cast<uint32_t>(Expected(phase) >> 32U),
                       static_cast<uint32_t>(Expected(phase)));
             }
-            ++polls;
             AscendC::GetSystemCycle();
         }
     }
