@@ -34,7 +34,9 @@ constexpr uint32_t ATTR_OWNER_CAPACITY = 11U;
 constexpr uint32_t ATTR_INVOCATION_ID = 12U;
 constexpr uint32_t ATTR_WINDOW_CAPACITY = 13U;
 constexpr uint32_t MAX_SERVERS = 32U;
-constexpr uint32_t MAX_RANKS_PER_SERVER = 8U;
+// A3 超节点单节点 16 卡；原来按 8 卡节点写的上限会让 16 卡的 combine tiling
+// 直接失败（Failed to execute tiling function），而 dispatch 侧没有这个限制。
+constexpr uint32_t MAX_RANKS_PER_SERVER = 16U;
 constexpr uint32_t MAX_TOPK = 16U;
 constexpr uint32_t MAX_HIDDEN = 8192U;
 constexpr uint64_t WORKSPACE_MIN_BYTES = 16ULL * 1024ULL * 1024ULL;
