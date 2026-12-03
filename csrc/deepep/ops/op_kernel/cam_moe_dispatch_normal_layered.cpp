@@ -32,8 +32,12 @@ constexpr uint32_t kDebugPacketLines = 6U;
 // Failed DISPATCH_DATA_READY polls at which the deadlock probe fires. Two
 // milestones give a time series: an early one catches "nothing posted yet",
 // the late one tells whether the peer's write ever lands.
-constexpr uint32_t kFlagProbePollsEarly = 1U << 18;
-constexpr uint32_t kFlagProbePollsLate = 1U << 22;
+// Each milestone prints the flag word plus the ingress header, so the pair
+// separates "nothing arrived" (hdr=0) from "data arrived, flag missing or
+// stale" (hdr!=0, seen!=expect). Both are low: a trapped core stops polling,
+// and the earlier thresholds were only reachable in a run that never faulted.
+constexpr uint32_t kFlagProbePollsEarly = 1U << 12;
+constexpr uint32_t kFlagProbePollsLate = 1U << 20;
 
 template <typename T>
 class CamMoeDispatchNormalLayered
@@ -494,6 +498,11 @@ private:
     __aicore__ inline uint64_t ProbeFlag(uint64_t offset) const
     {
         auto *flag = (__gm__ uint64_t *)((__gm__ uint8_t *)comm_.WindowIn(info_.epRankId) + offset);
+        // The word is written by the peer's RDMA engine, not by a local core.
+        // Drop this core's cached line first, the same way notify's Wait() does
+        // before polling a peer-written flag; otherwise a poll loop can keep
+        // reading the pre-arrival value forever.
+        cacheReadInvalidate((__gm__ uint8_t *)flag, sizeof(uint64_t));
         GlobalTensor<uint8_t> source;
         source.SetGlobalBuffer((__gm__ uint8_t *)flag);
         DataCopyPad(*copyUb_, source, DataCopyExtParams{1U, sizeof(uint64_t), 0U, 0U, 0U},
