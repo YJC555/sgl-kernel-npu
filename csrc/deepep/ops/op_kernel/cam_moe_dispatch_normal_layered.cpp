@@ -29,6 +29,11 @@ constexpr uint32_t kMaxTopk = 16U;
     } while (0)
 #endif
 constexpr uint32_t kDebugPacketLines = 6U;
+// Failed DISPATCH_DATA_READY polls at which the deadlock probe fires. Two
+// milestones give a time series: an early one catches "nothing posted yet",
+// the late one tells whether the peer's write ever lands.
+constexpr uint32_t kFlagProbePollsEarly = 1U << 18;
+constexpr uint32_t kFlagProbePollsLate = 1U << 22;
 
 template <typename T>
 class CamMoeDispatchNormalLayered
@@ -528,20 +533,31 @@ private:
             CopyPeerFlag(remote, ComposeFlag(epoch_, phase));
         } else {
             AscendC::PipeBarrier<PIPE_ALL>();
-            (void)comm_.PostReadyFlag((GM_ADDR)local, (GM_ADDR)remote, rank, *doorbellUb_, *headUb_, 0U);
+            const bool ok =
+                comm_.PostReadyFlag((GM_ADDR)local, (GM_ADDR)remote, rank, *doorbellUb_, *headUb_, 0U);
+            if (!ok) {
+                DXLOG("[ln] dx flagsendfail aiv=%u rank=%u off=%x\n", static_cast<uint32_t>(GetBlockIdx()), rank,
+                      static_cast<uint32_t>(offset));
+            }
         }
     }
 
-    __aicore__ inline void WriteBatchRange(uint32_t rank, __gm__ uint8_t *dst, __gm__ uint8_t *src, uint32_t bytes)
+    __aicore__ inline bool WriteBatchRange(uint32_t rank, __gm__ uint8_t *dst, __gm__ uint8_t *src, uint32_t bytes)
     {
         if (bytes == 0U) {
-            return;
+            return true;
         }
         if (rank == info_.epRankId) {
             CopyPeerBytes(dst, src, bytes);
-        } else {
-            (void)comm_.PostRdmaSend(src, dst, rank, bytes, *doorbellUb_, *headUb_, 0U);
+            return true;
         }
+        // The result used to be dropped, so a rejected post (null AiRMA table,
+        // null endpoint) could not be told apart from a queued one.
+        const bool ok = comm_.PostRdmaSend(src, dst, rank, bytes, *doorbellUb_, *headUb_, 0U);
+        if (!ok) {
+            DXLOG("[ln] dx postfail aiv=%u rank=%u bytes=%u\n", static_cast<uint32_t>(GetBlockIdx()), rank, bytes);
+        }
+        return ok;
     }
 
     __aicore__ inline uint32_t PacketCount(uint32_t destinationServer) const
@@ -636,9 +652,14 @@ private:
                 /* 把元数据（头部 packetMeta + memberMeta；单 chunk 时连 tokenRecord 一起）写到对端 ingress，并置
                  * DISPATCH_DATA_READY */
                 SendMetadata(server);
+                // Marker: SendMetadata posts every data WQE and the ready flag.
+                // "dx send" without "dx sent" means a post never returned.
+                DXLOG("[ln] dx sent aiv=%u srv=%u pk=%u ch=%u\n", static_cast<uint32_t>(GetBlockIdx()), server,
+                      PacketCount(server), chunks);
             } else {
                 /* 把第 next-1 个 chunk 的 tokenRecord 段写到对端，并置 DISPATCH_CHUNK_READY */
                 SendChunk(server, next - 1U);
+                DXLOG("[ln] dx chunk aiv=%u srv=%u n=%u\n", static_cast<uint32_t>(GetBlockIdx()), server, next - 1U);
             }
             current = (current & 0xc0000000U) | (next + 1U);  // 保留两个ack位，推进
             StoreWords(state + server, &current, 1U);
@@ -703,19 +724,27 @@ private:
                                       info_.serverNum, info_.ranksPerServer, 1U, info_.maxBs);
         if (next == 0U) {
             const uint64_t readyOffset = DispatchReadyAddress(sourceServer, sourceServer_);
-            if (dbgRflag_ == 0U) {
-                // One-shot probe: dump the raw word this receiver polls. A stale
-                // or absent RDMA flag (seen=0 / old epoch) is then distinguishable
-                // from a wrong epoch/phase composition (seen != expect).
-                const uint64_t seen = ProbeFlag(readyOffset);
-                const uint64_t expect = ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY);
-                DXLOG("[ln] dx rflag aiv=%u src=%u off=%x seen=%x.%x expect=%x.%x\n",
-                      static_cast<uint32_t>(GetBlockIdx()), sourceServer, static_cast<uint32_t>(readyOffset),
-                      static_cast<uint32_t>(seen >> 32U), static_cast<uint32_t>(seen),
-                      static_cast<uint32_t>(expect >> 32U), static_cast<uint32_t>(expect));
-                ++dbgRflag_;
-            }
-            if (!HasFlag(readyOffset, Phase::DISPATCH_DATA_READY)) {  // 等待 DISPATCH_DATA_READY
+            const uint64_t expectFlag = ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY);
+            const uint64_t seenFlag = ProbeFlag(readyOffset);
+            if (seenFlag != expectFlag) {  // 等待 DISPATCH_DATA_READY
+                // Probe the deadlock, not the first poll: the local self page
+                // also reads 0 until its sender posts. The two milestones dump
+                // the flag plus the ingress header, which separates "nothing
+                // arrived" (hdr=0) from "data arrived, flag missing/stale"
+                // (hdr!=0, seen!=expect).
+                if (dbgRflag_ < kFlagProbePollsLate) {
+                    ++dbgRflag_;
+                    if (dbgRflag_ == kFlagProbePollsEarly || dbgRflag_ == kFlagProbePollsLate) {
+                        const uint64_t ingress = IngressOffset(sourceServer, false);
+                        const uint64_t header = ProbeFlag(DispatchPayloadAddress(layout_, ingress));
+                        DXLOG("[ln] dx rflag aiv=%u src=%u polls=%u off=%x ing=%x seen=%x.%x expect=%x.%x hdr=%x.%x\n",
+                              static_cast<uint32_t>(GetBlockIdx()), sourceServer, dbgRflag_,
+                              static_cast<uint32_t>(readyOffset), static_cast<uint32_t>(ingress),
+                              static_cast<uint32_t>(seenFlag >> 32U), static_cast<uint32_t>(seenFlag),
+                              static_cast<uint32_t>(expectFlag >> 32U), static_cast<uint32_t>(expectFlag),
+                              static_cast<uint32_t>(header >> 32U), static_cast<uint32_t>(header));
+                    }
+                }
                 return false;
             }
             const uint32_t sourceRank = sourceServer * info_.ranksPerServer + info_.rankInServer;
@@ -1020,8 +1049,22 @@ private:
             CopyPeerFlag(remoteFlag, ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY));
             return;
         } else {
+            const uint64_t localAddr = reinterpret_cast<uint64_t>(localFlag);
+            const uint64_t remoteAddr = reinterpret_cast<uint64_t>(remoteFlag);
+            // The peer polls this lane in its own WindowIn, so this line must
+            // match the receiver's [ln] dx rflag off. Printed once per target.
+            DXLOG("[ln] dx faddr aiv=%u srv=%u dst=%u off=%x loc=%x.%x rem=%x.%x\n",
+                  static_cast<uint32_t>(GetBlockIdx()), destinationServer, dstRank,
+                  static_cast<uint32_t>(readyOffset), static_cast<uint32_t>(localAddr >> 32U),
+                  static_cast<uint32_t>(localAddr), static_cast<uint32_t>(remoteAddr >> 32U),
+                  static_cast<uint32_t>(remoteAddr));
             AscendC::PipeBarrier<PIPE_ALL>();
-            (void)comm_.PostReadyFlag((GM_ADDR)localFlag, (GM_ADDR)remoteFlag, dstRank, *doorbellUb_, *headUb_, 0U);
+            const bool ok =
+                comm_.PostReadyFlag((GM_ADDR)localFlag, (GM_ADDR)remoteFlag, dstRank, *doorbellUb_, *headUb_, 0U);
+            if (!ok) {
+                DXLOG("[ln] dx flagfail aiv=%u dst=%u off=%x\n", static_cast<uint32_t>(GetBlockIdx()), dstRank,
+                      static_cast<uint32_t>(readyOffset));
+            }
         }
     }
 

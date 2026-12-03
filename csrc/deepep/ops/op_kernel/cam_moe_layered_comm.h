@@ -183,6 +183,14 @@ public:
             if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) return false;
             AscendC::GetSystemCycle();
         }
+        // Debug: this line is reached only after the SQ entry wait returned, so
+        // a large dispatch post with a "[ln] qpa" line but no matching "[ln] sq"
+        // line was blocked waiting for SQ credits (the NIC stopped consuming).
+        if (GetBlockIdx() < 2U && bytes >= 512U) {
+            printf("[ln] sq aiv=%u dst=%u head=%x tail=%x depth=%x bytes=%u\n",
+                   static_cast<uint32_t>(GetBlockIdx()), dstRank, static_cast<uint32_t>(head),
+                   static_cast<uint32_t>(*tailAddr), static_cast<uint32_t>(qp->depth), bytes);
+        }
         auto *wqe = (__gm__ uint8_t *)(qp->bufAddr + qp->wqeSize * (head % qp->depth));
         const uint64_t ownBit = (head >> 15U) & 1U;
         *(__gm__ uint32_t *)(wqe) = 3U | (((~ownBit) << 7U) & (1U << 7U)) | (1U << 8U);
