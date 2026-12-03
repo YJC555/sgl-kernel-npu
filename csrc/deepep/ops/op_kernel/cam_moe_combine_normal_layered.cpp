@@ -13,6 +13,11 @@ constexpr uint32_t kCopyTileBytes = 4096U;
 constexpr uint32_t kMaxTopk = 16U;
 constexpr uint32_t kMaxServers = 32U;
 constexpr uint32_t kProgressStride = static_cast<uint32_t>(COMBINE_FLAG_STRIDE);
+// Bounded SQ-credit wait for cross-node posts, same value dispatch uses. With
+// the default (0, wait forever) a single stalled QP turns the whole op into a
+// 30-50s hang that the runtime later reports as a vector core exception; with
+// a bound the kernel prints the failing rank/QP and keeps going.
+constexpr uint64_t kCrossPostTimeoutCycles = 1ULL << 32;
 
 // Combine tracing. dispatch is instrumented with "[ln] dx" markers; these
 // "[ln] cx" markers show whether the combine kernel is reached and which stage
@@ -125,14 +130,26 @@ private:
         GlobalTensor<uint8_t> source;
         source.SetGlobalBuffer((__gm__ uint8_t *)flag);
         auto words = copyUb_->template ReinterpretCast<uint64_t>();
+        uint32_t polls = 0U;
         while (true) {
             cacheReadInvalidate((__gm__ uint8_t *)flag, sizeof(uint64_t));
             DataCopyPad(*copyUb_, source, DataCopyExtParams{1U, sizeof(uint64_t), 0U, 0U, 0U},
                         DataCopyPadExtParams<uint8_t>{false, 0U, 0U, 0U});
             SyncFunc<HardEvent::MTE2_S>();
-            if (words.GetValue(0) == Expected(phase)) {
+            const uint64_t seen = words.GetValue(0);
+            if (seen == Expected(phase)) {
                 break;
             }
+            // One probe per core: a mismatch here is what turns into a 30-50s
+            // silent stall (runtime reports it as a vector core exception), so
+            // name the lane and both values before giving up on the trace.
+            if (polls == (1U << 20U)) {
+                CXLOG("[ln] cx wait aiv=%u off=%x seen=%x.%x expect=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
+                      static_cast<uint32_t>(offset), static_cast<uint32_t>(seen >> 32U),
+                      static_cast<uint32_t>(seen), static_cast<uint32_t>(Expected(phase) >> 32U),
+                      static_cast<uint32_t>(Expected(phase)));
+            }
+            ++polls;
             AscendC::GetSystemCycle();
         }
     }
@@ -148,7 +165,10 @@ private:
             source.SetGlobalBuffer(src + offset);
             DataCopyPad(*copyUb_, source, DataCopyExtParams{1U, size, 0U, 0U, 0U},
                         DataCopyPadExtParams<uint8_t>{false, 0U, 0U, 0U});
-            SyncFunc<HardEvent::MTE2_V>();
+            // GM -> UB -> GM has no vector stage, so the dependency is MTE2 to
+            // MTE3. Waiting on MTE2_V here would release the V pipe (idle) and
+            // leave the UB->GM copy racing the load, copying stale staging data.
+            SyncFunc<HardEvent::MTE2_MTE3>();
             GlobalTensor<uint8_t> destination;
             destination.SetGlobalBuffer(dst + offset);
             DataCopyPad(destination, *copyUb_, DataCopyExtParams{1U, size, 0U, 0U, 0U});
@@ -175,7 +195,19 @@ private:
         } else {
             auto *src = (__gm__ uint64_t *)(outWindow_ + stagingOffset);
             CopyFlag(src, Expected(phase));
-            comm_.PostReadyFlag((GM_ADDR)src, (GM_ADDR)dst, rank, *doorbellUb_, *headUb_);
+            // The AiRMA WQE sources this word from GM through the NIC, not from
+            // the AIV cache. dispatch's SendFlagToRank flushes here for the same
+            // reason: without it the peer polls the previous invocation's value
+            // until the watchdog reports a vector core exception.
+#ifndef __DAV_C310__
+            cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(src), sizeof(uint64_t));
+#endif
+            AscendC::PipeBarrier<PIPE_ALL>();
+            if (!comm_.PostReadyFlag((GM_ADDR)src, (GM_ADDR)dst, rank, *doorbellUb_, *headUb_,
+                                     kCrossPostTimeoutCycles)) {
+                CXLOG("[ln] cx flagfail aiv=%u rank=%u off=%x\n", static_cast<uint32_t>(GetBlockIdx()), rank,
+                      static_cast<uint32_t>(destinationOffset));
+            }
         }
     }
 
@@ -187,7 +219,18 @@ private:
         } else {
             for (uint32_t offset = 0U; offset < bytes;) {
                 const uint32_t size = min(bytes - offset, 1U << 20U);
-                comm_.PostRdmaSend(source + offset, destination + offset, rank, size, *doorbellUb_, *headUb_);
+                // Same as dispatch's SendMetadata: the WQE reads the staged
+                // partial from GM, so flush the cache line before ringing the
+                // doorbell or the NIC can ship stale bytes from a prior call.
+#ifndef __DAV_C310__
+                cacheWriteThrough(source + offset, size);
+#endif
+                if (!comm_.PostRdmaSend(source + offset, destination + offset, rank, size, *doorbellUb_, *headUb_,
+                                        kCrossPostTimeoutCycles)) {
+                    CXLOG("[ln] cx postfail aiv=%u rank=%u off=%u size=%u\n",
+                          static_cast<uint32_t>(GetBlockIdx()), rank, offset, size);
+                    return;
+                }
                 offset += size;
             }
         }
