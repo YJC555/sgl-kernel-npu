@@ -131,7 +131,9 @@ private:
             const DataCopyExtParams params{1U, count, 0U, 0U, 0U};
             const DataCopyPadExtParams<uint8_t> padParams{false, 0U, 0U, 0U};
             DataCopyPad(*copyUb_, srcTensor, params, padParams);
-            SyncFunc<HardEvent::MTE2_V>();
+            // GM -> UB -> GM has no vector stage, so the dependency is MTE2 to
+            // MTE3, not MTE2 to V (the V pipe never produces an event here).
+            SyncFunc<HardEvent::MTE2_MTE3>();
             GlobalTensor<uint8_t> dstTensor;
             dstTensor.SetGlobalBuffer(dst + offset);
             DataCopyPad(dstTensor, *copyUb_, params);
@@ -208,7 +210,9 @@ private:
             const DataCopyExtParams params{1U, count, 0U, 0U, 0U};
             const DataCopyPadExtParams<uint8_t> padParams{false, 0U, 0U, 0U};
             DataCopyPad(*copyUb_, srcTensor, params, padParams);
-            SyncFunc<HardEvent::MTE2_V>();
+            // GM -> UB -> GM has no vector stage, so the dependency is MTE2 to
+            // MTE3, not MTE2 to V (the V pipe never produces an event here).
+            SyncFunc<HardEvent::MTE2_MTE3>();
             GlobalTensor<uint8_t> dstTensor;
             dstTensor.SetGlobalBuffer(dst + offset);
             DataCopyPad(dstTensor, *copyUb_, params);
