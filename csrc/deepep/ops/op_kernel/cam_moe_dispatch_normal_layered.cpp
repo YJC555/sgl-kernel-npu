@@ -38,6 +38,11 @@ constexpr uint32_t kDebugPacketLines = 6U;
 // and the earlier thresholds were only reachable in a run that never faulted.
 constexpr uint32_t kFlagProbePollsEarly = 1U << 12;
 constexpr uint32_t kFlagProbePollsLate = 1U << 20;
+// Cross-node posts used to wait for SQ credits forever, which turned a single
+// stalled QP into a 30-50s deadlock with no evidence. With a bound, the wait
+// reports the QP (dst/head/tail/bytes) through "[ln] sqtimeout" and the kernel
+// continues, so the op fails with a trace instead of timing out.
+constexpr uint64_t kCrossPostTimeoutCycles = 1ULL << 32;
 
 template <typename T>
 class CamMoeDispatchNormalLayered
@@ -543,7 +548,8 @@ private:
         } else {
             AscendC::PipeBarrier<PIPE_ALL>();
             const bool ok =
-                comm_.PostReadyFlag((GM_ADDR)local, (GM_ADDR)remote, rank, *doorbellUb_, *headUb_, 0U);
+                comm_.PostReadyFlag((GM_ADDR)local, (GM_ADDR)remote, rank, *doorbellUb_, *headUb_,
+                                    kCrossPostTimeoutCycles);
             if (!ok) {
                 DXLOG("[ln] dx flagsendfail aiv=%u rank=%u off=%x\n", static_cast<uint32_t>(GetBlockIdx()), rank,
                       static_cast<uint32_t>(offset));
@@ -562,7 +568,7 @@ private:
         }
         // The result used to be dropped, so a rejected post (null AiRMA table,
         // null endpoint) could not be told apart from a queued one.
-        const bool ok = comm_.PostRdmaSend(src, dst, rank, bytes, *doorbellUb_, *headUb_, 0U);
+        const bool ok = comm_.PostRdmaSend(src, dst, rank, bytes, *doorbellUb_, *headUb_, kCrossPostTimeoutCycles);
         if (!ok) {
             DXLOG("[ln] dx postfail aiv=%u rank=%u bytes=%u\n", static_cast<uint32_t>(GetBlockIdx()), rank, bytes);
         }
@@ -618,6 +624,10 @@ private:
                                 members * sizeof(DispatchMemberMeta));
             }
         }
+        // Boundary marker: "[ln] dx saddr" without this line means the data
+        // posts never returned; this line without "[ln] dx faddr" means the
+        // flag staging/RDMA post is where the send core stopped.
+        DXLOG("[ln] dx mddone aiv=%u srv=%u\n", static_cast<uint32_t>(GetBlockIdx()), destinationServer);
         PublishDispatchReady(destinationServer, rank); /* DISPATCH_DATA_READY */
     }
 
@@ -1069,7 +1079,8 @@ private:
                   static_cast<uint32_t>(remoteAddr));
             AscendC::PipeBarrier<PIPE_ALL>();
             const bool ok =
-                comm_.PostReadyFlag((GM_ADDR)localFlag, (GM_ADDR)remoteFlag, dstRank, *doorbellUb_, *headUb_, 0U);
+                comm_.PostReadyFlag((GM_ADDR)localFlag, (GM_ADDR)remoteFlag, dstRank, *doorbellUb_, *headUb_,
+                                    kCrossPostTimeoutCycles);
             if (!ok) {
                 DXLOG("[ln] dx flagfail aiv=%u dst=%u off=%x\n", static_cast<uint32_t>(GetBlockIdx()), dstRank,
                       static_cast<uint32_t>(readyOffset));

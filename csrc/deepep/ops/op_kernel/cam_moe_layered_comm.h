@@ -152,8 +152,10 @@ public:
         // raddr/rkey come from the AiRMA REMOTE_INPUT mem detail; dva is the
         // address the WQE actually writes (caller's windowIn). Comparing dva
         // with raddr tells whether the RDMA target matches the registered window.
-        // Guarded to AIV 0..15 to match the stage trace and bound the volume.
-        if (GetBlockIdx() < 16U) {
+        // Guarded to AIV 0..15 and to the first post on each QP: the descriptor
+        // only needs to be seen once per destination, and printing it on every
+        // post floods the per-core ring until the stage markers are lost.
+        if (GetBlockIdx() < 16U && *(__gm__ uint32_t *)headAddr == 0U) {
             auto *dbgRemoteMem = (__gm__ HcclAiRMAMemInfo *)(rdmaInfo_->memPtr +
                                                              static_cast<uint64_t>(dstRank) * rdmaInfo_->sizeOfAiRMAMem);
             auto *dbgRemoteKey =
@@ -180,7 +182,15 @@ public:
             if (head - *tailAddr < qp->depth - 1U) {
                 break;
             }
-            if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) return false;
+            if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) {
+                // The caller only gets false, so name the stalled QP here. This
+                // is the last line the core prints before the caller gives up,
+                // which is what makes it survive the per-core ring buffer.
+                printf("[ln] sqtimeout aiv=%u dst=%u head=%x tail=%x depth=%x bytes=%u\n",
+                       static_cast<uint32_t>(GetBlockIdx()), dstRank, static_cast<uint32_t>(head),
+                       static_cast<uint32_t>(*tailAddr), static_cast<uint32_t>(qp->depth), bytes);
+                return false;
+            }
             AscendC::GetSystemCycle();
         }
         // Debug: this line is reached only after the SQ entry wait returned, so
