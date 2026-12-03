@@ -830,7 +830,9 @@ private:
             const DataCopyExtParams copyParams{1U, count, 0U, 0U, 0U};
             const DataCopyPadExtParams<uint8_t> padParams{false, 0U, 0U, 0U};
             DataCopyPad(*aggregateCopyUb_, srcTensor, copyParams, padParams);
-            SyncFunc<HardEvent::MTE2_V>();
+            // GM -> UB -> GM 没有 V 段，必须等 MTE2 完成再启动 MTE3；只用
+            // MTE2_V 会让 UB->GM 与载入竞争，把 UB 里的上一轮内容写出去。
+            SyncFunc<HardEvent::MTE2_MTE3>();
             GlobalTensor<uint8_t> dstTensor;
             dstTensor.SetGlobalBuffer(dst + offset);
             DataCopyPad(dstTensor, *aggregateCopyUb_, copyParams);
@@ -1046,7 +1048,10 @@ private:
                 const DataCopyExtParams copyParams{1U, static_cast<uint32_t>(blockNum * blockBytes), 0U, 0U, 0U};
                 const DataCopyPadExtParams<uint8_t> padParams{false, 0U, 0U, 0U};
                 DataCopyPad(*aggregateCopyUb_, srcTensor, copyParams, padParams);
-                SyncFunc<HardEvent::MTE2_V>();
+                // 同上：这是 GM -> UB -> GM 的搬运，MTE3 必须等 MTE2。这里
+                // 异常的 MTE2_V 会把上一个 owner 的 aggregate 残留写进当前
+                // owner 的计数槽，导致每专家 token 数被叠加成数倍。
+                SyncFunc<HardEvent::MTE2_MTE3>();
                 GlobalTensor<uint8_t> dstTensor;
                 // 对端rank窗口中，当前rank的位置
                 dstTensor.SetGlobalBuffer(ownerWindow + ProxyAggregateOffset(layout_, proxyInServer) + byteOffset);
