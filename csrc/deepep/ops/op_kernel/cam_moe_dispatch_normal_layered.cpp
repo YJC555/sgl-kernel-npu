@@ -1533,7 +1533,7 @@ extern "C" __global__ __aicore__ void cam_moe_dispatch_normal_layered(GM_ADDR ro
 #if (ORIG_DTYPE_X == DT_BF16 || ORIG_DTYPE_X == DT_FLOAT16)
         GET_TILING_DATA_WITH_STRUCT(CamMoeDispatchNormalLayeredTilingData, data, tiling);
         TBuf rdmaUb;
-        pipe.InitBuffer(rdmaUb, 32U);
+        pipe.InitBuffer(rdmaUb, 64U);
         TBuf copyUb;
         pipe.InitBuffer(copyUb, kPeerCopyTileBytes);
 #ifdef __DAV_C310__
@@ -1541,7 +1541,10 @@ extern "C" __global__ __aicore__ void cam_moe_dispatch_normal_layered(GM_ADDR ro
         pipe.InitBuffer(hcommUb, HCOMM_UB_BUF_SIZE);
 #endif
         auto doorbellUb = rdmaUb.GetWithOffset<uint64_t>(1U, 0U);
-        auto headUb = rdmaUb.GetWithOffset<uint32_t>(1U, 16U);
+        // DataCopyPad 的 UB->GM 方向要求 UB 地址 32B 对齐。head 原来放在偏移 16，
+        // 和 doorbell 挤在同一个 32B 块里，PostRdmaSend 回写 head 时的 UB 地址未对齐，
+        // 会触发 vector core exception（507035）。notify 内核已按同样方式修正为 32。
+        auto headUb = rdmaUb.GetWithOffset<uint32_t>(1U, 32U);
         auto copyTensor = copyUb.Get<uint8_t>();
 #ifdef __DAV_C310__
         auto hcommTensor = hcommUb.Get<uint8_t>();

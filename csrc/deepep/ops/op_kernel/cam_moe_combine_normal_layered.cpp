@@ -723,7 +723,7 @@ extern "C" __global__ __aicore__ void cam_moe_combine_normal_layered(GM_ADDR roc
 #if (ORIG_DTYPE_RECV_X == DT_BF16 || ORIG_DTYPE_RECV_X == DT_FLOAT16)
         GET_TILING_DATA_WITH_STRUCT(CamMoeCombineNormalLayeredTilingData, data, tiling);
         TBuf rdmaUb;
-        pipe.InitBuffer(rdmaUb, 32U);
+        pipe.InitBuffer(rdmaUb, 64U);
         TBuf copyUb;
         const uint32_t localExperts = data.layered.moeExpertNum / data.layered.epWorldSize;
         const uint32_t expertBasesUbBytes = static_cast<uint32_t>(CombineExpertBasesUbBytes(localExperts));
@@ -745,7 +745,9 @@ extern "C" __global__ __aicore__ void cam_moe_combine_normal_layered(GM_ADDR roc
         pipe.InitBuffer(hcommUb, HCOMM_UB_BUF_SIZE);
 #endif
         auto doorbellTensor = rdmaUb.GetWithOffset<uint64_t>(1U, 0U);
-        auto headTensor = rdmaUb.GetWithOffset<uint32_t>(1U, 16U);
+        // Same as dispatch/notify: the UB->GM head writeback needs a 32B aligned
+        // UB address, so head must not share doorbell's 32B block (offset 16).
+        auto headTensor = rdmaUb.GetWithOffset<uint32_t>(1U, 32U);
         auto expertBasesTensor = copyUb.GetWithOffset<uint32_t>(localExperts + 1U, 0U);
         auto copyTensor = copyUb.GetWithOffset<uint8_t>(kCopyTileBytes, expertBasesUbBytes);
         auto progressTensor = progressUb.Get<uint32_t>();
