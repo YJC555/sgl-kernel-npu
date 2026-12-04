@@ -218,7 +218,7 @@ private:
         }
     }
 
-    __aicore__ inline void SendPayload(uint32_t rank, __gm__ uint8_t *source, __gm__ uint8_t *destination,
+    __aicore__ inline bool SendPayload(uint32_t rank, __gm__ uint8_t *source, __gm__ uint8_t *destination,
                                        uint32_t bytes)
     {
         if (rank / info_.ranksPerServer == server_) {
@@ -236,11 +236,12 @@ private:
                                         kCrossPostTimeoutCycles)) {
                     CXLOG("[ln] cx postfail aiv=%u rank=%u off=%u size=%u\n",
                           static_cast<uint32_t>(GetBlockIdx()), rank, offset, size);
-                    return;
+                    return false;
                 }
                 offset += size;
             }
         }
+        return true;
     }
 
     __aicore__ inline void StageOwnerRowsAndBases()
@@ -355,6 +356,13 @@ private:
             const int32_t weightBits = memberWords.GetValue(memberOffset + 3U);
             const uint32_t ownerRank = expert / localExperts_;
             const uint32_t localExpert = expert % localExperts_;
+            // Rows staged by an owner in the other server stay in that server's
+            // window, and WindowIn is the remote address put into a WQE, not a
+            // locally readable one. Each server's mirror rank contributes only
+            // its own owners' rows; FinalizeOutput sums the two partials.
+            if (ownerRank / info_.ranksPerServer != server_) {
+                continue;
+            }
             auto *ownerWindow = (__gm__ uint8_t *)comm_.WindowIn(ownerRank);
             auto *expertBases =
                 (__gm__ uint32_t *)(in_ + layout_.expertBaseOffset +
@@ -510,8 +518,13 @@ private:
                 outWindow_ + layout_.proxyPartialOffset + static_cast<uint64_t>(base + begin) * layout_.partialStride;
             auto *destination = (__gm__ uint8_t *)comm_.WindowIn(rank) + layout_.sourcePartialOffset +
                                 (static_cast<uint64_t>(returnBase) + begin) * layout_.partialStride;
-            SendPayload(rank, payload, destination,
-                        static_cast<uint32_t>((end - begin) * layout_.partialStride));  // 跨server发送
+            if (!SendPayload(rank, payload, destination,
+                             static_cast<uint32_t>((end - begin) * layout_.partialStride))) {  // 跨server发送
+                // Keep nextChunk unchanged so the chunk is retried; publishing
+                // SOURCE_READY after a failed post would let the peer consume a
+                // partial that never arrived.
+                return false;
+            }
             ++nextChunk;
         }
         if (nextChunk == chunks) {
