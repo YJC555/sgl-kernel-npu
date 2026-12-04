@@ -1021,17 +1021,29 @@ private:
         const uint32_t n = info_.serverNum;
         const uint32_t aivNum = ActiveAivNum();
         auto *state = Scratch(aiv);  // 状态区
+        uint32_t stall = 0U;
         while (true) {
             bool done = true;  // 所有角色是否都完成
+            uint32_t sendMask = 0U;
+            uint32_t recvMask = 0U;
+            uint32_t ownerMask = 0U;
             for (uint32_t server = 0U; server < n; ++server) {
                 const uint32_t sendCore = DedicatedRoles() ? server : server % aivNum; /* 每个server一个发送核 */
                 const uint32_t recvCore =
                     DedicatedRoles() ? n + server : (n + server) % aivNum; /* 每个server一个接收核 */
                 if (aiv == sendCore) {
-                    done &= TrySendServer(server, state);  // 跨server发送
+                    const bool ok = TrySendServer(server, state);  // 跨server发送
+                    done &= ok;
+                    if (!ok) {
+                        sendMask |= (1U << server);
+                    }
                 }
                 if (aiv == recvCore) {
-                    done &= TryReceiveSource(server, state);  // 跨server接收
+                    const bool ok = TryReceiveSource(server, state);  // 跨server接收
+                    done &= ok;
+                    if (!ok) {
+                        recvMask |= (1U << server);
+                    }
                 }
             }
             for (uint32_t proxy = 0U; proxy < info_.ranksPerServer; ++proxy) {
@@ -1041,12 +1053,24 @@ private:
                         continue;
                     }
                     for (uint32_t source = 0U; source < n; ++source) {  // 组内每个核均处理
-                        done &= TryConsumeOwner(source, proxy, worker, workers, state);
+                        const bool ok = TryConsumeOwner(source, proxy, worker, workers, state);
+                        done &= ok;
+                        if (!ok) {
+                            ownerMask |= (1U << proxy);
+                        }
                     }
                 }
             }
             if (done) {  // 完成
                 break;
+            }
+            // A rank that never finishes this loop used to be indistinguishable
+            // from a hang in DrainOutbound or in combine. Print the incomplete
+            // roles periodically so the stalled lane identifies itself.
+            ++stall;
+            if ((stall & ((1U << 20U) - 1U)) == 0U) {
+                DXLOG("[ln] dx stall aiv=%u rank=%u snd=%x rcv=%x own=%x\n", aiv, info_.epRankId, sendMask, recvMask,
+                      ownerMask);
             }
             AscendC::GetSystemCycle();
         }
