@@ -1027,6 +1027,20 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
         const int64_t topk = topk_idx.size(1);
         const int64_t invocation_id = static_cast<int64_t>(++layered_combine_epoch);
         const int64_t window_capacity = static_cast<int64_t>(layered_window_bytes);
+        // tiling rejects a bad attr with OP_LOGE, but that message does not
+        // reach the collected logs. Dump the exact attrs handed to aclnn so the
+        // failing rank can be compared against a rank that tiles successfully.
+        if (std::FILE *probe = std::fopen("/tmp/deepep_combine_probe.log", "a")) {
+            std::fprintf(probe,
+                         "[host] rank=%d args world=%d nvl=%d experts=%u bs=%u maxBs=%u hidden=%u topk=%d owner=%lld "
+                         "inv=%lld win=%lld recvRows=%lld planTotal=%u\n",
+                         static_cast<int>(rank), static_cast<int>(num_ranks), static_cast<int>(num_nvl_ranks),
+                         plan_header->expertNum, plan_header->bs, plan_header->maxBs, plan_header->hiddenSize,
+                         static_cast<int>(topk), static_cast<long long>(owner_capacity),
+                         static_cast<long long>(invocation_id), static_cast<long long>(window_capacity),
+                         static_cast<long long>(x.size(0)), plan_header->totalElements);
+            std::fclose(probe);
+        }
         // A rank that never reaches the kernel leaves no "[ln] cx" trace at all,
         // so bracket the synchronous launch on the host side. stderr is not
         // forwarded by torch.multiprocessing.spawn, so write to stdout (captured

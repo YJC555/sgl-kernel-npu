@@ -114,6 +114,22 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
     const int64_t ownerCapacity = Attr(context, ATTR_OWNER_CAPACITY);
     const int64_t invocationId = Attr(context, ATTR_INVOCATION_ID);
     const int64_t windowCapacity = Attr(context, ATTR_WINDOW_CAPACITY);
+    // OP_LOGE from this function never shows up in the collected logs, so it is
+    // impossible to tell "tiling not called" from "tiling rejected an attr".
+    // Record the entry attrs to a fixed file: a missing line means the tiling
+    // entry point was never reached.
+    if (std::FILE *probe = std::fopen("/tmp/deepep_tiling_probe.log", "a")) {
+        std::fprintf(probe,
+                     "[tiling] rank=%lld world=%lld experts=%lld rps=%lld topk=%lld maxBs=%lld owner=%lld inv=%lld "
+                     "win=%lld rows=%lld outRows=%lld hidden=%lld\n",
+                     static_cast<long long>(rank), static_cast<long long>(world), static_cast<long long>(experts),
+                     static_cast<long long>(ranksPerServer), static_cast<long long>(topk),
+                     static_cast<long long>(maxBs), static_cast<long long>(ownerCapacity),
+                     static_cast<long long>(invocationId), static_cast<long long>(windowCapacity),
+                     static_cast<long long>(rows), static_cast<long long>(outRows),
+                     static_cast<long long>(hidden));
+        std::fclose(probe);
+    }
 #ifdef __DAV_C310__
     OP_TILING_CHECK(windowCapacity <= 0, OP_LOGE(node, "normal-layered combine requires registered window capacity"),
                     return GRAPH_FAILED);
