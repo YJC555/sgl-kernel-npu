@@ -731,7 +731,7 @@ private:
     {
         for (uint32_t server = GetBlockIdx(); server < info_.serverNum; server += AivNum()) {
             const uint32_t rank = server * info_.ranksPerServer + info_.rankInServer;
-            comm_.Drain(rank, 0U);
+            comm_.Drain(rank, kCrossPostTimeoutCycles);
         }
     }
 

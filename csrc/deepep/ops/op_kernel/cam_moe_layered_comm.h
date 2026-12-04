@@ -466,8 +466,20 @@ public:
         const uint64_t start = AscendC::GetSystemCycle();
         while (true) {
             cacheReadInvalidate((__gm__ uint8_t *)tail, sizeof(uint32_t));
-            if (*tail == submitted) return true;
-            if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) return false;
+            // The completion index only moves forward. Compare with a signed
+            // difference: a snapshot taken before the last post lands would
+            // otherwise wait for that exact value forever, even though the NIC
+            // already moved past it.
+            if (static_cast<int32_t>(*tail - submitted) >= 0) return true;
+            if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) {
+                // Silent by design until now: a stalled QP only surfaced as the
+                // caller's 30-50s hang. Name the submission/completion counters
+                // so the gap (head - tail) shows how many WQEs never completed.
+                printf("[ln] draintimeout aiv=%u rank=%u dst=%u h=%x t=%x d=%x\n",
+                       static_cast<uint32_t>(GetBlockIdx()), rankId_, dstRank, static_cast<uint32_t>(submitted),
+                       static_cast<uint32_t>(*tail), static_cast<uint32_t>(qp->depth));
+                return false;
+            }
         }
 #else
         (void)timeoutCycles;

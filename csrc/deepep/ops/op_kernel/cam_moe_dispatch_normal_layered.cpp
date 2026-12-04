@@ -737,12 +737,14 @@ private:
                 continue;
             }
             const uint32_t rank = server * info_.ranksPerServer + info_.rankInServer;
-            // Drain waits for every posted send to this peer to complete and has
-            // no internal timeout on the AiRMA path, so a missing completion is
-            // a silent, permanent hang. Bracket it so the stalled peer shows up.
+            // Drain waits for every posted send to this peer to complete. A
+            // missing completion used to be a silent, permanent hang; with a
+            // bound, Drain itself prints the stalled QP counters and the op
+            // reports a failure instead of hanging.
             DXLOG("[ln] dx drain aiv=%u rank=%u dst=%u\n", aiv, info_.epRankId, rank);
-            comm_.Drain(rank, 0U);
-            DXLOG("[ln] dx drained aiv=%u rank=%u dst=%u\n", aiv, info_.epRankId, rank);
+            if (comm_.Drain(rank, kCrossPostTimeoutCycles)) {
+                DXLOG("[ln] dx drained aiv=%u rank=%u dst=%u\n", aiv, info_.epRankId, rank);
+            }
         }
     }
 
