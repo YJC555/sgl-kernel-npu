@@ -1,6 +1,5 @@
 #include <memory>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
@@ -138,8 +137,6 @@ Buffer::Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t n
         char contextGroup[HCOMM_NAME_LEN] = {};
         if (!moe_all_to_all_group_name.empty() && HcomGetCommHandleByGroup != nullptr) {
             HCCL_CHECK(HcomGetCommHandleByGroup(moe_all_to_all_group_name.c_str(), &layeredComm));
-            std::fprintf(stderr, "[ln-host] group=%s comm=%p\n", moe_all_to_all_group_name.c_str(),
-                         static_cast<void *>(layeredComm));
             std::memcpy(contextGroup, moe_all_to_all_group_name.data(), moe_all_to_all_group_name.size() + 1U);
         } else {
             EP_HOST_ASSERT_S(moe_all_to_all_group_name.empty(), "normal layered",
@@ -798,10 +795,6 @@ Buffer::internode_dispatch(const torch::Tensor &x, const std::optional<torch::Te
         auto plan = at::empty({plan_layout.total}, int_options);
         auto expert_total = at::empty({1}, int_options);
         const int64_t epoch = static_cast<int64_t>(++layered_epoch);
-        // Host-side launch marker: distinguishes "op never launched" from
-        // "launched but the kernel printed nothing".
-        std::fprintf(stderr, "[ln-host] launch notify rank=%lld epoch=%lld ctx=%p\n", static_cast<long long>(rank),
-                     static_cast<long long>(epoch), layered_context.data_ptr());
         EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered, layered_context, expert_ids, hcom_ep_name, num_ranks, rank,
                      num_nvl_ranks, num_experts, slots_per_server, epoch, hidden, max_bs, expert_alignment,
                      recv_tokens_per_expert_i32, plan, expert_total);
@@ -1027,43 +1020,9 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
         const int64_t topk = topk_idx.size(1);
         const int64_t invocation_id = static_cast<int64_t>(++layered_combine_epoch);
         const int64_t window_capacity = static_cast<int64_t>(layered_window_bytes);
-        // tiling rejects a bad attr with OP_LOGE, but that message does not
-        // reach the collected logs. Dump the exact attrs handed to aclnn so the
-        // failing rank can be compared against a rank that tiles successfully.
-        if (std::FILE *probe = std::fopen("/tmp/deepep_combine_probe.log", "a")) {
-            std::fprintf(probe,
-                         "[host] rank=%d args world=%d nvl=%d experts=%u bs=%u maxBs=%u hidden=%u topk=%d owner=%lld "
-                         "inv=%lld win=%lld recvRows=%lld planTotal=%u\n",
-                         static_cast<int>(rank), static_cast<int>(num_ranks), static_cast<int>(num_nvl_ranks),
-                         plan_header->expertNum, plan_header->bs, plan_header->maxBs, plan_header->hiddenSize,
-                         static_cast<int>(topk), static_cast<long long>(owner_capacity),
-                         static_cast<long long>(invocation_id), static_cast<long long>(window_capacity),
-                         static_cast<long long>(x.size(0)), plan_header->totalElements);
-            std::fclose(probe);
-        }
-        // A rank that never reaches the kernel leaves no "[ln] cx" trace at all,
-        // so bracket the synchronous launch on the host side. stderr is not
-        // forwarded by torch.multiprocessing.spawn, so write to stdout (captured
-        // by the test log) and to a fixed file (survives any redirection):
-        // "before" without "after" means the kernel is running or waiting, a
-        // missing "before" means the stall is in the host logic above.
-        std::printf("[host] rank=%d combine launch before inv=%lld\n", static_cast<int>(rank),
-                    static_cast<long long>(invocation_id));
-        std::fflush(stdout);
-        if (std::FILE *probe = std::fopen("/tmp/deepep_combine_probe.log", "a")) {
-            std::fprintf(probe, "[host] rank=%d combine launch before inv=%lld\n", static_cast<int>(rank),
-                         static_cast<long long>(invocation_id));
-            std::fclose(probe);
-        }
         EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name, num_ranks, rank,
                      hcom_ep_name, plan_header->expertNum, plan_header->bs, round, per_round_tokens, num_nvl_ranks,
                      topk, plan_header->maxBs, owner_capacity, invocation_id, window_capacity, combined_x);
-        std::printf("[host] rank=%d combine launch after\n", static_cast<int>(rank));
-        std::fflush(stdout);
-        if (std::FILE *probe = std::fopen("/tmp/deepep_combine_probe.log", "a")) {
-            std::fprintf(probe, "[host] rank=%d combine launch after\n", static_cast<int>(rank));
-            std::fclose(probe);
-        }
         auto empty_topk_weights = at::empty({0}, at::dtype(at::kFloat).device(x.device()));
         EventHandle empty_event;
         return {combined_x, empty_topk_weights, empty_event};

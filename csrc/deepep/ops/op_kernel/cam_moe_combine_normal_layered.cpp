@@ -15,24 +15,8 @@ constexpr uint32_t kMaxServers = 32U;
 constexpr uint32_t kProgressStride = static_cast<uint32_t>(COMBINE_FLAG_STRIDE);
 // Bounded SQ-credit wait for cross-node posts, same value dispatch uses. With
 // the default (0, wait forever) a single stalled QP turns the whole op into a
-// 30-50s hang that the runtime later reports as a vector core exception; with
-// a bound the kernel prints the failing rank/QP and keeps going.
+// 30-50s hang that the runtime later reports as a vector core exception.
 constexpr uint64_t kCrossPostTimeoutCycles = 1ULL << 32;
-
-// Combine tracing. dispatch is instrumented with "[ln] dx" markers; these
-// "[ln] cx" markers show whether the combine kernel is reached and which stage
-// it stops in. Same "[ln]" prefix keeps scripts/run_a3_layered.sh collecting.
-#ifndef DEEPEP_LAYERED_DEBUG_LOG
-#define DEEPEP_LAYERED_DEBUG_LOG 1
-#endif
-
-#if DEEPEP_LAYERED_DEBUG_LOG
-#define CXLOG(...) printf(__VA_ARGS__)
-#else
-#define CXLOG(...) \
-    do {           \
-    } while (0)
-#endif
 
 template <typename T>
 class CamMoeCombineNormalLayered
@@ -47,7 +31,6 @@ public:
                                 LocalTensor<uint8_t> &hcommUb)
     {
         info_ = tiling;
-        CXLOG("[ln] cx init0 aiv=%u rank=%u\n", static_cast<uint32_t>(GetBlockIdx()), info_.epRankId);
         header_ = (__gm__ PlanHeader *)layeredPlan;
         plan_ = (__gm__ int32_t *)layeredPlan;
         recv_ = (__gm__ T *)recvX;
@@ -70,54 +53,39 @@ public:
         layout_ = MakeCombineWindowLayout(base, info_.serverNum, info_.ranksPerServer, localExperts_, ownerCapacity,
                                           info_.realMaxBs, info_.h, info_.elementBytes);
         comm_.Init(info_.epRankId, roceContext, hcommUb, info_.isHybridDeployment != 0U);
-        CXLOG("[ln] cx init1 aiv=%u rank=%u\n", static_cast<uint32_t>(GetBlockIdx()), info_.epRankId);
         in_ = (__gm__ uint8_t *)comm_.WindowIn(info_.epRankId);
         outWindow_ = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
         epoch_ = info_.epoch;
-        CXLOG("[ln] cx boot aiv=%u rank=%u bs=%u real=%u k=%u srv=%u h=%u lexp=%u oc=%u ck=%u\n",
-              static_cast<uint32_t>(GetBlockIdx()), info_.epRankId, info_.bs, info_.realMaxBs, info_.k, info_.serverNum,
-              info_.h, localExperts_, ownerCapacity, chunkPackets);
     }
 
     __aicore__ inline void Process()
     {
         StageOwnerRowsAndBases();  // 搬运token到本地通信窗口，并构造专家偏移
         SyncAll<true>();
-        CXLOG("[ln] cx c1 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         FanoutExpertBases();  // 专家偏移发送给本地其他rank
         SyncAll<true>();
-        CXLOG("[ln] cx c2 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         if (GetBlockIdx() == 0U) {  // 全卡barrier
             PublishOwnerReady();
-            CXLOG("[ln] cx c2p aiv=0 rank=%u\n", info_.epRankId);
             WaitOwnerReady();
-            CXLOG("[ln] cx c2o aiv=0 rank=%u\n", info_.epRankId);
             PublishServerReady();
-            CXLOG("[ln] cx c2s aiv=0 rank=%u\n", info_.epRankId);
             WaitServerReady();
-            CXLOG("[ln] cx c2r aiv=0 rank=%u\n", info_.epRankId);
         }
         SyncAll<true>();
-        CXLOG("[ln] cx c3 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
 
         RunPartialPipeline();  // 发送
         SyncAll<true>();
-        CXLOG("[ln] cx c4 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         if (GetBlockIdx() == 0U) {
             PublishOwnerConsumed();  // proxy已全部读取，对端stage可复用
         }
         WaitSourcePartials();  // 等待全部server
         SyncAll<true>();
-        CXLOG("[ln] cx c5 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
 
         FinalizeOutput();  // 对每个源 token 跨 target server 求和
         SyncAll<true>();
-        CXLOG("[ln] cx c6 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         // 同步 + 释放
         PublishSourceConsumed();
         WaitConsumed();
         DrainOutbound();
-        CXLOG("[ln] cx c7 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
     }
 
 private:
@@ -136,7 +104,6 @@ private:
         GlobalTensor<uint8_t> source;
         source.SetGlobalBuffer((__gm__ uint8_t *)flag);
         auto words = copyUb_->template ReinterpretCast<uint64_t>();
-        uint32_t polls = 0U;
         while (true) {
             cacheReadInvalidate((__gm__ uint8_t *)flag, sizeof(uint64_t));
             DataCopyPad(*copyUb_, source, DataCopyExtParams{1U, sizeof(uint64_t), 0U, 0U, 0U},
@@ -145,17 +112,6 @@ private:
             const uint64_t seen = words.GetValue(0);
             if (seen == Expected(phase)) {
                 break;
-            }
-            // A mismatch here is what turns into a 30-50s silent stall (the
-            // runtime reports it as a vector core exception). The trace ring
-            // buffer drops older lines, so print periodically: whatever keeps
-            // printing is the lane we are stuck on.
-            ++polls;
-            if ((polls & ((1U << 20U) - 1U)) == 0U) {
-                CXLOG("[ln] cx wait aiv=%u rank=%u off=%x seen=%x.%x expect=%x.%x\n",
-                      static_cast<uint32_t>(GetBlockIdx()), info_.epRankId, static_cast<uint32_t>(offset),
-                      static_cast<uint32_t>(seen >> 32U), static_cast<uint32_t>(seen),
-                      static_cast<uint32_t>(Expected(phase) >> 32U), static_cast<uint32_t>(Expected(phase)));
             }
             AscendC::GetSystemCycle();
         }
@@ -210,11 +166,7 @@ private:
             cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(src), sizeof(uint64_t));
 #endif
             AscendC::PipeBarrier<PIPE_ALL>();
-            if (!comm_.PostReadyFlag((GM_ADDR)src, (GM_ADDR)dst, rank, *doorbellUb_, *headUb_,
-                                     kCrossPostTimeoutCycles)) {
-                CXLOG("[ln] cx flagfail aiv=%u rank=%u off=%x\n", static_cast<uint32_t>(GetBlockIdx()), rank,
-                      static_cast<uint32_t>(destinationOffset));
-            }
+            comm_.PostReadyFlag((GM_ADDR)src, (GM_ADDR)dst, rank, *doorbellUb_, *headUb_, kCrossPostTimeoutCycles);
         }
     }
 
@@ -234,8 +186,6 @@ private:
 #endif
                 if (!comm_.PostRdmaSend(source + offset, destination + offset, rank, size, *doorbellUb_, *headUb_,
                                         kCrossPostTimeoutCycles)) {
-                    CXLOG("[ln] cx postfail aiv=%u rank=%u off=%u size=%u\n",
-                          static_cast<uint32_t>(GetBlockIdx()), rank, offset, size);
                     return false;
                 }
                 offset += size;

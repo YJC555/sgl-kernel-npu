@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cstdint>
-#include <cstdio>
 #include <limits>
 #include <string>
 
@@ -72,7 +71,6 @@ void ConfigureMc2(CamMoeDispatchNormalLayeredTilingData *data, const std::string
     config.SetCommEngine(mc2tiling::AIV_ENGINE);
     config.GetTiling(data->normal.mc2InitTiling);
     config.GetTiling(data->normal.mc2CcTiling1);
-    std::fprintf(stderr, "[ln-host] dispatch-layered mc2 opType=8 alg=%s engine=aiv\n", algConfig);
     config.SetGroupName(tpGroup);
     config.SetOpType(6U);
     config.SetAlgConfig("AllGather=level0:ring");
