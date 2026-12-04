@@ -28,6 +28,22 @@ constexpr uint32_t kMaxTopk = 16U;
     do {           \
     } while (0)
 #endif
+
+// Per-packet / per-chunk dumps are useful while a single path is suspect, but
+// they emit thousands of lines per rank and the per-core printf ring buffer is
+// small: once it fills, the stage markers printed afterwards (s3/s4/stall/drain)
+// are dropped, which is exactly what made a stuck dispatch look silent. Keep
+// only one-shot and failure markers enabled by default.
+#ifndef DEEPEP_DISPATCH_VERBOSE_TRACE
+#define DEEPEP_DISPATCH_VERBOSE_TRACE 0
+#endif
+#if DEEPEP_DISPATCH_VERBOSE_TRACE
+#define DXVERBOSE(...) printf(__VA_ARGS__)
+#else
+#define DXVERBOSE(...) \
+    do {               \
+    } while (0)
+#endif
 constexpr uint32_t kDebugPacketLines = 6U;
 // Failed DISPATCH_DATA_READY polls at which the deadlock probe fires. Two
 // milestones give a time series: an early one catches "nothing posted yet",
@@ -94,7 +110,7 @@ public:
         DumpPlanValues();
         DumpSendBatches();
         RunPipeline();
-        DXLOG("[ln] dx s3 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
+        DXLOG("[ln] dx s3 aiv=%u rank=%u\n", static_cast<uint32_t>(GetBlockIdx()), info_.epRankId);
         SyncAll<true>();
         DrainOutbound();
         SyncAll<true>();
@@ -331,7 +347,7 @@ private:
             const int32_t m1 = words.GetValue(1);
             const int32_t m2 = words.GetValue(2);
             const int32_t m3 = words.GetValue(3);
-            DXLOG("[ln] dx bchk aiv=%u d=%u pk=%u mem=%u to=%u mo=%u by=%u h=%d,%d,%d,%d mv=%d,%d,%d,%d\n",
+            DXVERBOSE("[ln] dx bchk aiv=%u d=%u pk=%u mem=%u to=%u mo=%u by=%u h=%d,%d,%d,%d mv=%d,%d,%d,%d\n",
                   static_cast<uint32_t>(GetBlockIdx()), destinationServer, packets, members, tokenOffset, memberOffset,
                   bytes, h0, h1, h2, h3, m0, m1, m2, m3);
 
@@ -344,7 +360,7 @@ private:
             WordChecksum(batch + memberOffset, checksumMembers * sizeof(DispatchMemberMeta), memberSum, memberXor);
             WordChecksum(batch + sizeof(DispatchBatchMeta), checksumPackets * sizeof(DispatchPacketMeta), packetSum,
                          packetXor);
-            DXLOG("[ln] dx bchk aiv=%u d=%u ms=%d mx=%d ps=%d px=%d\n", static_cast<uint32_t>(GetBlockIdx()),
+            DXVERBOSE("[ln] dx bchk aiv=%u d=%u ms=%d mx=%d ps=%d px=%d\n", static_cast<uint32_t>(GetBlockIdx()),
                   destinationServer, memberSum, memberXor, packetSum, packetXor);
         }
     }
@@ -607,7 +623,7 @@ private:
             if (dbgSend_ < info_.serverNum) {
                 const uint64_t baddr = reinterpret_cast<uint64_t>(batch);
                 const uint64_t raddr = reinterpret_cast<uint64_t>(remote);
-                DXLOG("[ln] dx saddr aiv=%u rank=%u d=%u pk=%u mem=%u b=%x.%x r=%x.%x ing=%x bytes=%u\n",
+                DXVERBOSE("[ln] dx saddr aiv=%u rank=%u d=%u pk=%u mem=%u b=%x.%x r=%x.%x ing=%x bytes=%u\n",
                       static_cast<uint32_t>(GetBlockIdx()), rank, destinationServer, packets, members,
                       static_cast<uint32_t>(baddr >> 32U), static_cast<uint32_t>(baddr),
                       static_cast<uint32_t>(raddr >> 32U), static_cast<uint32_t>(raddr),
@@ -663,7 +679,7 @@ private:
         const uint32_t chunks = ChunkCount(PacketCount(server));  // 切分多少个chunk
         const uint32_t next = current & 0x1fffffffU;              // 获取发送进度
         if (next == 0U) {
-            DXLOG("[ln] dx send aiv=%u srv=%u pk=%u ch=%u\n", static_cast<uint32_t>(GetBlockIdx()), server,
+            DXVERBOSE("[ln] dx send aiv=%u srv=%u pk=%u ch=%u\n", static_cast<uint32_t>(GetBlockIdx()), server,
                   PacketCount(server), chunks);
         }
         if (next <= chunks) {
@@ -673,12 +689,12 @@ private:
                 SendMetadata(server);
                 // Marker: SendMetadata posts every data WQE and the ready flag.
                 // "dx send" without "dx sent" means a post never returned.
-                DXLOG("[ln] dx sent aiv=%u srv=%u pk=%u ch=%u\n", static_cast<uint32_t>(GetBlockIdx()), server,
+                DXVERBOSE("[ln] dx sent aiv=%u srv=%u pk=%u ch=%u\n", static_cast<uint32_t>(GetBlockIdx()), server,
                       PacketCount(server), chunks);
             } else {
                 /* 把第 next-1 个 chunk 的 tokenRecord 段写到对端，并置 DISPATCH_CHUNK_READY */
                 SendChunk(server, next - 1U);
-                DXLOG("[ln] dx chunk aiv=%u srv=%u n=%u\n", static_cast<uint32_t>(GetBlockIdx()), server, next - 1U);
+                DXVERBOSE("[ln] dx chunk aiv=%u srv=%u n=%u\n", static_cast<uint32_t>(GetBlockIdx()), server, next - 1U);
             }
             current = (current & 0xc0000000U) | (next + 1U);  // 保留两个ack位，推进
             StoreWords(state + server, &current, 1U);
@@ -721,7 +737,12 @@ private:
                 continue;
             }
             const uint32_t rank = server * info_.ranksPerServer + info_.rankInServer;
+            // Drain waits for every posted send to this peer to complete and has
+            // no internal timeout on the AiRMA path, so a missing completion is
+            // a silent, permanent hang. Bracket it so the stalled peer shows up.
+            DXLOG("[ln] dx drain aiv=%u rank=%u dst=%u\n", aiv, info_.epRankId, rank);
             comm_.Drain(rank, 0U);
+            DXLOG("[ln] dx drained aiv=%u rank=%u dst=%u\n", aiv, info_.epRankId, rank);
         }
     }
 
@@ -775,7 +796,7 @@ private:
             LoadPeerBytes(entry, sizeof(uint32_t));
             const uint32_t expectedPackets = copyUb_->template ReinterpretCast<uint32_t>().GetValue(0);
             if (expectedPackets == 0U) {  // 源 server 无 token 发来
-                DXLOG("[ln] dx recv0 aiv=%u src=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer);
+                DXVERBOSE("[ln] dx recv0 aiv=%u src=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer);
                 const uint32_t zero = 0U;
                 StoreWords((__gm__ uint32_t *)(plan_ + p.reverseCount + sourceServer), &zero, 1U);
                 for (uint32_t owner = 0U; owner < info_.ranksPerServer; ++owner) {  // 给每个本地rank写空的meta
@@ -805,7 +826,7 @@ private:
             // Raw ingress header as read by the receiver: w2 = packetMetaOffset,
             // w3 = tokenRecordOffset, w4 = memberMetaOffset. If these are 0 while
             // w0/w1 look right, the header read is not the one the sender wrote.
-            DXLOG("[ln] dx ihdr aiv=%u src=%u pk=%u mem=%u w2=%u w3=%u w4=%u ing=%x.%x\n",
+            DXVERBOSE("[ln] dx ihdr aiv=%u src=%u pk=%u mem=%u w2=%u w3=%u w4=%u ing=%x.%x\n",
                   static_cast<uint32_t>(GetBlockIdx()), sourceServer, meta.packetCount, meta.memberCount,
                   meta.packetMetaOffset, meta.tokenRecordOffset, meta.memberMetaOffset,
                   static_cast<uint32_t>(IngressOffset(sourceServer, false) >> 32U),
@@ -827,9 +848,9 @@ private:
                 const int32_t expertBegin = static_cast<int32_t>(sourceServer * expertsPerServer_);
                 const uint32_t ok =
                     (r0 >= expertBegin && r0 < expertBegin + static_cast<int32_t>(expertsPerServer_)) ? 1U : 0U;
-                DXLOG("[ln] dx rmem aiv=%u src=%u mmo=%u mv=%d,%d,%d,%d ok=%u\n",
+                DXVERBOSE("[ln] dx rmem aiv=%u src=%u mmo=%u mv=%d,%d,%d,%d ok=%u\n",
                       static_cast<uint32_t>(GetBlockIdx()), sourceServer, meta.memberMetaOffset, r0, r1, r2, r3, ok);
-                DXLOG("[ln] dx rmem aiv=%u src=%u ms=%d mx=%d\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer,
+                DXVERBOSE("[ln] dx rmem aiv=%u src=%u ms=%d mx=%d\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer,
                       memberSum, memberXor);
                 ++dbgRmem_;
             }
@@ -856,7 +877,7 @@ private:
             if (snapshot) {
                 LoadPeerBytes(batch + meta.memberMetaOffset, 4U * sizeof(int32_t));
                 auto snapWords = copyUb_->template ReinterpretCast<int32_t>();
-                DXLOG("[ln] dx snap aiv=%u src=%u pre=%d,%d,%d,%d post=%d,%d,%d,%d\n",
+                DXVERBOSE("[ln] dx snap aiv=%u src=%u pre=%d,%d,%d,%d post=%d,%d,%d,%d\n",
                       static_cast<uint32_t>(GetBlockIdx()), sourceServer, snapPre0, snapPre1, snapPre2, snapPre3,
                       snapWords.GetValue(0), snapWords.GetValue(1), snapWords.GetValue(2), snapWords.GetValue(3));
                 ++dbgSnap_;
@@ -864,7 +885,7 @@ private:
             PublishOwnerPipelineFlag(sourceServer, 0U,
                                      Phase::DISPATCH_METADATA_READY);  // 给本地rank发送DISPATCH_METADATA_READY
             const uint64_t ing = IngressOffset(sourceServer, false);
-            DXLOG("[ln] dx recv aiv=%u src=%u pk=%u mem=%u ing=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
+            DXVERBOSE("[ln] dx recv aiv=%u src=%u pk=%u mem=%u ing=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
                   sourceServer, meta.packetCount, meta.memberCount, static_cast<uint32_t>(ing >> 32U),
                   static_cast<uint32_t>(ing));
             const uint32_t initial = 1U;
@@ -893,7 +914,7 @@ private:
         meta.memberMetaOffset = words.GetValue(4);
         // Per-chunk re-read of the same ingress header. Any drift between chunks
         // means the ingress page is being overwritten while it is consumed.
-        DXLOG("[ln] dx rhdr aiv=%u src=%u ch=%u pk=%u mem=%u w2=%u w3=%u w4=%u\n",
+        DXVERBOSE("[ln] dx rhdr aiv=%u src=%u ch=%u pk=%u mem=%u w2=%u w3=%u w4=%u\n",
               static_cast<uint32_t>(GetBlockIdx()), sourceServer, chunk, meta.packetCount, meta.memberCount,
               meta.packetMetaOffset, meta.tokenRecordOffset, meta.memberMetaOffset);
         PublishOwnerPipelineFlag(sourceServer, chunk + 1U,
@@ -901,7 +922,7 @@ private:
         const uint32_t begin = chunk * info_.dispatchChunkPackets;
         const uint32_t end = min(packets, begin + info_.dispatchChunkPackets);
         PersistReverseBatch(sourceServer, batch, meta, begin, end);  // 建立反查项
-        DXLOG("[ln] dx rchunk aiv=%u src=%u ch=%u pk=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer, chunk,
+        DXVERBOSE("[ln] dx rchunk aiv=%u src=%u ch=%u pk=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer, chunk,
               packets);
         ++next;
         StoreWords(state + info_.serverNum + sourceServer, &next, 1U);
@@ -969,13 +990,13 @@ private:
             static_cast<uint64_t>(ingressOffsetLo) | (static_cast<uint64_t>(ingressOffsetHi) << 32U);
         const uint32_t chunks = ChunkCount(packets);  // 获取chunk数
         if (next == 0U) {
-            DXLOG("[ln] dx own aiv=%u src=%u px=%u pk=%u ch=%u ing=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
+            DXVERBOSE("[ln] dx own aiv=%u src=%u px=%u pk=%u ch=%u ing=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
                   sourceServer, proxy, packets, chunks, static_cast<uint32_t>(ingress >> 32U),
                   static_cast<uint32_t>(ingress));
             // Raw fanout header read by the owner core: w0 = packets, w1 =
             // members, w2 = packetMetaOffset (must be sizeof(DispatchBatchMeta)),
             // w4 = memberMetaOffset. Never 0 unless the page is not visible yet.
-            DXLOG("[ln] dx ohdr aiv=%u src=%u px=%u w0=%u w1=%u w2=%u w3=%u w4=%u\n",
+            DXVERBOSE("[ln] dx ohdr aiv=%u src=%u px=%u w0=%u w1=%u w2=%u w3=%u w4=%u\n",
                   static_cast<uint32_t>(GetBlockIdx()), sourceServer, proxy, words.GetValue(0), words.GetValue(1),
                   words.GetValue(2), words.GetValue(3), words.GetValue(4));
             const uint32_t initial = 1U;
@@ -983,7 +1004,7 @@ private:
             return false;
         }
         if (next > chunks) {
-            DXLOG("[ln] dx odone aiv=%u src=%u px=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer, proxy);
+            DXVERBOSE("[ln] dx odone aiv=%u src=%u px=%u\n", static_cast<uint32_t>(GetBlockIdx()), sourceServer, proxy);
             const uint32_t complete = 0xffffffffU;
             StoreWords(state + index, &complete, 1U);
             return false;
@@ -1006,7 +1027,7 @@ private:
         const uint32_t proxyRank = sourceServer_ * info_.ranksPerServer + proxy;
         auto *proxyBatch = (__gm__ uint8_t *)comm_.WindowIn(proxyRank) + DispatchPayloadAddress(layout_, ingress);
         const uint32_t tokenOffset = AlignUp(packetOffset + packets * sizeof(DispatchPacketMeta));
-        DXLOG("[ln] dx ochunk aiv=%u src=%u px=%u ch=%u b=%u e=%u my=%u..%u\n", static_cast<uint32_t>(GetBlockIdx()),
+        DXVERBOSE("[ln] dx ochunk aiv=%u src=%u px=%u ch=%u b=%u e=%u my=%u..%u\n", static_cast<uint32_t>(GetBlockIdx()),
               sourceServer, proxy, chunk, begin, end, myBegin, myEnd);
         ConsumeMetadataLaneSlice(batch, packetOffset, memberOffset, proxyBatch, tokenOffset, sourceServer, proxy,
                                  myBegin, myEnd);  // 拷贝实际token
@@ -1096,7 +1117,7 @@ private:
             const uint64_t remoteAddr = reinterpret_cast<uint64_t>(remoteFlag);
             // The peer polls this lane in its own WindowIn, so this line must
             // match the receiver's [ln] dx rflag off. Printed once per target.
-            DXLOG("[ln] dx faddr aiv=%u srv=%u dst=%u off=%x loc=%x.%x rem=%x.%x\n",
+            DXVERBOSE("[ln] dx faddr aiv=%u srv=%u dst=%u off=%x loc=%x.%x rem=%x.%x\n",
                   static_cast<uint32_t>(GetBlockIdx()), destinationServer, dstRank,
                   static_cast<uint32_t>(readyOffset), static_cast<uint32_t>(localAddr >> 32U),
                   static_cast<uint32_t>(localAddr), static_cast<uint32_t>(remoteAddr >> 32U),
@@ -1240,7 +1261,7 @@ private:
         const auto p = MakePlanLayout(info_.bs, info_.maxBs, info_.k, info_.moeExpertNum, info_.epWorldSize,
                                       info_.serverNum, info_.ranksPerServer, 1U, info_.maxBs);
         if (dbgPers_ < kDebugPacketLines) {
-            DXLOG("[ln] dx rpers aiv=%u src=%u b=%u e=%u pk=%u mem=%u w2=%u w3=%u w4=%u\n",
+            DXVERBOSE("[ln] dx rpers aiv=%u src=%u b=%u e=%u pk=%u mem=%u w2=%u w3=%u w4=%u\n",
                   static_cast<uint32_t>(GetBlockIdx()), sourceServer, packetBegin, packetEnd, meta.packetCount,
                   meta.memberCount, meta.packetMetaOffset, meta.tokenRecordOffset, meta.memberMetaOffset);
             ++dbgPers_;
@@ -1277,11 +1298,11 @@ private:
                                                             IngressOffset(sourceServer, false))
                                     : 0U;
             const uint32_t ov = (nd != 0U && nd < pbd) ? 1U : 0U;
-            DXLOG("[ln] dx aaddr aiv=%u src=%u mmo=%u b=%x.%x m=%x.%x wrap=%u pbd=%u nd=%u ov=%u\n",
+            DXVERBOSE("[ln] dx aaddr aiv=%u src=%u mmo=%u b=%x.%x m=%x.%x wrap=%u pbd=%u nd=%u ov=%u\n",
                   static_cast<uint32_t>(GetBlockIdx()), sourceServer, meta.memberMetaOffset,
                   static_cast<uint32_t>(baddr >> 32U), static_cast<uint32_t>(baddr),
                   static_cast<uint32_t>(maddr >> 32U), static_cast<uint32_t>(maddr), wrap, pbd, nd, ov);
-            DXLOG("[ln] dx aaddr3 aiv=%u src=%u h=%d,%d,%d,%d mv=%d,%d,%d,%d\n",
+            DXVERBOSE("[ln] dx aaddr3 aiv=%u src=%u h=%d,%d,%d,%d mv=%d,%d,%d,%d\n",
                   static_cast<uint32_t>(GetBlockIdx()), sourceServer, h0, h1, h2, h3, m0, m1, m2, m3);
             if (nd != 0U) {
                 // 直接把 batch+nd 处的头读出来：若与 mv 相同，说明下一页的头
@@ -1291,7 +1312,7 @@ private:
                 const int32_t n0 = neighbor.GetValue(0);
                 const int32_t n1 = neighbor.GetValue(1);
                 const uint32_t same = (m0 == n0 && m1 == n1) ? 1U : 0U;
-                DXLOG("[ln] dx nbor aiv=%u src=%u nd=%u nh=%d,%d same=%u\n", static_cast<uint32_t>(GetBlockIdx()),
+                DXVERBOSE("[ln] dx nbor aiv=%u src=%u nd=%u nh=%d,%d same=%u\n", static_cast<uint32_t>(GetBlockIdx()),
                       sourceServer, nd, n0, n1, same);
             }
             ++dbgProbe_;
@@ -1325,7 +1346,7 @@ private:
                 // the token record (and possibly the whole window). Log only; the
                 // load itself is left untouched so this build behaves as before.
                 if ((slot < 0 || slot >= static_cast<int32_t>(info_.k)) && dbgSlot_ < kDebugPacketLines) {
-                    DXLOG("[ln] dx rslot aiv=%u src=%u o=%u mi=%u slot=%d e=%d row=%d begin=%u cnt=%u\n",
+                    DXVERBOSE("[ln] dx rslot aiv=%u src=%u o=%u mi=%u slot=%d e=%d row=%d begin=%u cnt=%u\n",
                           static_cast<uint32_t>(GetBlockIdx()), sourceServer, ordinal, begin + member, slot, expert,
                           row, begin, count);
                     ++dbgSlot_;
@@ -1382,7 +1403,7 @@ private:
         const uint32_t localMemberCount =
             CollectLocalPacketMembers(metaBatch, memberMetaOffset, memberBegin, memberCount, compactRows);
         if (dbgPkt_ < kDebugPacketLines) {
-            DXLOG("[ln] dx pkt aiv=%u src=%u px=%u o=%u t=%u mb=%u mc=%u lm=%u r0=%u\n",
+            DXVERBOSE("[ln] dx pkt aiv=%u src=%u px=%u o=%u t=%u mb=%u mc=%u lm=%u r0=%u\n",
                   static_cast<uint32_t>(GetBlockIdx()), remoteSourceServer, sourceRankInServer, ordinal, sourceToken,
                   memberBegin, memberCount, localMemberCount, localMemberCount == 0U ? 0U : compactRows[0]);
             ++dbgPkt_;

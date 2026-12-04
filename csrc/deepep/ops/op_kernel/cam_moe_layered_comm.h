@@ -14,6 +14,15 @@ namespace CamMoeLayered {
 
 using namespace AscendC;
 
+// Cross-node SQ credit trace. Every >=512B post from AIV0/1 prints one
+// "[ln] sq" line; in dispatch that is hundreds of lines per rank and it pushes
+// the stage markers (s3/s4/drain/stall/drained) out of the small per-core
+// printf ring buffer, which is why a stuck dispatch looked silent. Off by
+// default: "[ln] sqtimeout" still names a stalled QP when the wait gives up.
+#ifndef DEEPEP_LAYERED_TX_VERBOSE
+#define DEEPEP_LAYERED_TX_VERBOSE 0
+#endif
+
 // 910_93 uses the same data plane as A5: tiling declares AlltoAll with
 // AIV_ENGINE and aclnn selects the MTE server, so HCCL builds the AIV engine
 // context and publishes the AiRMA QP/SQ/mem-key table in
@@ -196,7 +205,7 @@ public:
         // Debug: this line is reached only after the SQ entry wait returned, so
         // a large dispatch post with a "[ln] qpa" line but no matching "[ln] sq"
         // line was blocked waiting for SQ credits (the NIC stopped consuming).
-        if (GetBlockIdx() < 2U && bytes >= 512U) {
+        if (DEEPEP_LAYERED_TX_VERBOSE && GetBlockIdx() < 2U && bytes >= 512U) {
             printf("[ln] sq aiv=%u dst=%u head=%x tail=%x depth=%x bytes=%u\n",
                    static_cast<uint32_t>(GetBlockIdx()), dstRank, static_cast<uint32_t>(head),
                    static_cast<uint32_t>(*tailAddr), static_cast<uint32_t>(qp->depth), bytes);
