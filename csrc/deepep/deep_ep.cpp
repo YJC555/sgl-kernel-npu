@@ -1028,17 +1028,28 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
         const int64_t invocation_id = static_cast<int64_t>(++layered_combine_epoch);
         const int64_t window_capacity = static_cast<int64_t>(layered_window_bytes);
         // A rank that never reaches the kernel leaves no "[ln] cx" trace at all,
-        // so bracket the synchronous launch on the host side: "before" without
-        // "after" means the kernel is running (or waiting), while a missing
-        // "before" means the stall is in the host logic above.
-        std::fprintf(stderr, "[host] rank=%d combine launch before inv=%lld\n", static_cast<int>(rank),
-                     static_cast<long long>(invocation_id));
-        std::fflush(stderr);
+        // so bracket the synchronous launch on the host side. stderr is not
+        // forwarded by torch.multiprocessing.spawn, so write to stdout (captured
+        // by the test log) and to a fixed file (survives any redirection):
+        // "before" without "after" means the kernel is running or waiting, a
+        // missing "before" means the stall is in the host logic above.
+        std::printf("[host] rank=%d combine launch before inv=%lld\n", static_cast<int>(rank),
+                    static_cast<long long>(invocation_id));
+        std::fflush(stdout);
+        if (std::FILE *probe = std::fopen("/tmp/deepep_combine_probe.log", "a")) {
+            std::fprintf(probe, "[host] rank=%d combine launch before inv=%lld\n", static_cast<int>(rank),
+                         static_cast<long long>(invocation_id));
+            std::fclose(probe);
+        }
         EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name, num_ranks, rank,
                      hcom_ep_name, plan_header->expertNum, plan_header->bs, round, per_round_tokens, num_nvl_ranks,
                      topk, plan_header->maxBs, owner_capacity, invocation_id, window_capacity, combined_x);
-        std::fprintf(stderr, "[host] rank=%d combine launch after\n", static_cast<int>(rank));
-        std::fflush(stderr);
+        std::printf("[host] rank=%d combine launch after\n", static_cast<int>(rank));
+        std::fflush(stdout);
+        if (std::FILE *probe = std::fopen("/tmp/deepep_combine_probe.log", "a")) {
+            std::fprintf(probe, "[host] rank=%d combine launch after\n", static_cast<int>(rank));
+            std::fclose(probe);
+        }
         auto empty_topk_weights = at::empty({0}, at::dtype(at::kFloat).device(x.device()));
         EventHandle empty_event;
         return {combined_x, empty_topk_weights, empty_event};
