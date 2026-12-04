@@ -108,6 +108,7 @@ public:
         PublishBaseAcksFromProxies();  // 直接rdma发送，不需要重排
         SyncAll<true>();
         ApplyAllReturnedRowBases();  // 等待数据收齐，并回填每个member的行号
+        SyncAll<true>();
     }
 
 private:

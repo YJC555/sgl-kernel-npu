@@ -136,7 +136,17 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
                         static_cast<uint64_t>(maxBs) > std::numeric_limits<uint32_t>::max() ||
                         static_cast<uint64_t>(rows) > std::numeric_limits<uint32_t>::max() ||
                         static_cast<uint64_t>(hidden) > std::numeric_limits<uint32_t>::max() || !rowBoundFits,
-                    OP_LOGE(node, "invalid normal-layered combine topology or attrs"), return GRAPH_FAILED);
+                    OP_LOGE(node,
+                            "invalid normal-layered combine topology or attrs: world=%lld rank=%lld experts=%lld "
+                            "rps=%lld topk=%lld maxBs=%lld owner=%lld inv=%lld win=%lld rows=%lld outRows=%lld "
+                            "hidden=%lld",
+                            static_cast<long long>(world), static_cast<long long>(rank),
+                            static_cast<long long>(experts), static_cast<long long>(ranksPerServer),
+                            static_cast<long long>(topk), static_cast<long long>(maxBs),
+                            static_cast<long long>(ownerCapacity), static_cast<long long>(invocationId),
+                            static_cast<long long>(windowCapacity), static_cast<long long>(rows),
+                            static_cast<long long>(outRows), static_cast<long long>(hidden)),
+                    return GRAPH_FAILED);
 
     auto &l = data->layered;
     l.epWorldSize = static_cast<uint32_t>(world);
