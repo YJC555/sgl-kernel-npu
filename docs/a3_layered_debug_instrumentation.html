@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A3 分层通信调试打点清理说明</title>
+<style>
+  :root{
+    --bg:#0f1420;
+    --panel:#161d2d;
+    --panel-2:#1c2437;
+    --line:#2a3550;
+    --text:#e6ecf7;
+    --muted:#94a3b8;
+    --accent:#5aa9ff;
+    --accent-2:#7dd3fc;
+    --green:#34d399;
+    --yellow:#fbbf24;
+    --red:#fb7185;
+    --blue:#60a5fa;
+    --code:#0b1020;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    background:radial-gradient(1200px 600px at 10% -10%,#1b2a4a 0%,transparent 60%),
+               radial-gradient(900px 500px at 100% 0%,#1a2f3f 0%,transparent 55%),
+               var(--bg);
+    color:var(--text);
+    line-height:1.7;
+  }
+  a{color:var(--accent-2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1180px;margin:0 auto;padding:48px 24px 96px}
+  header.hero{
+    border:1px solid var(--line);
+    background:linear-gradient(160deg,rgba(90,169,255,.12),rgba(125,211,252,.04) 40%,var(--panel));
+    border-radius:18px;
+    padding:34px 34px 28px;
+    margin-bottom:30px;
+    position:relative;
+    overflow:hidden;
+  }
+  header.hero::after{
+    content:"";position:absolute;right:-80px;top:-80px;width:260px;height:260px;
+    background:radial-gradient(circle,rgba(90,169,255,.25),transparent 70%);
+  }
+  .chip{
+    display:inline-block;font-size:12px;letter-spacing:.08em;text-transform:uppercase;
+    color:var(--accent-2);border:1px solid rgba(125,211,252,.35);
+    background:rgba(125,211,252,.08);padding:4px 10px;border-radius:999px;margin-bottom:14px;
+  }
+  h1{margin:0 0 10px;font-size:34px;line-height:1.25;letter-spacing:-.01em}
+  .sub{color:var(--muted);font-size:15px;max-width:900px}
+  .meta{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+  .meta span{font-size:12px;color:var(--muted);border:1px solid var(--line);background:var(--panel-2);padding:4px 10px;border-radius:8px}
+
+  .callout{
+    border-left:3px solid var(--accent);
+    background:rgba(90,169,255,.08);
+    padding:16px 18px;border-radius:0 12px 12px 0;margin:22px 0;
+  }
+  .callout strong{color:#cfe6ff}
+
+  .layout{display:grid;grid-template-columns:250px 1fr;gap:28px;align-items:start}
+  nav.toc{
+    position:sticky;top:24px;border:1px solid var(--line);background:var(--panel);
+    border-radius:14px;padding:16px 14px;font-size:13px;
+  }
+  nav.toc h3{margin:4px 6px 10px;font-size:13px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+  nav.toc a{display:block;color:var(--text);opacity:.8;padding:5px 8px;border-radius:7px}
+  nav.toc a:hover{background:var(--panel-2);opacity:1;text-decoration:none}
+  main{min-width:0}
+
+  section{
+    border:1px solid var(--line);background:var(--panel);border-radius:16px;
+    padding:24px 26px;margin-bottom:22px;
+  }
+  section h2{margin:0 0 14px;font-size:22px;letter-spacing:-.01em}
+  section h2 .num{color:var(--accent);font-variant-numeric:tabular-nums;margin-right:8px}
+  section h3{font-size:16px;margin:22px 0 10px;color:#cfe0ff}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0 10px 20px;padding:0}
+  li{margin:6px 0}
+  .muted{color:var(--muted)}
+  code{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+    background:var(--code);border:1px solid #1f2a44;border-radius:6px;
+    padding:1px 6px;font-size:13px;color:#bfe0ff;
+  }
+  pre{
+    background:var(--code);border:1px solid #1f2a44;border-radius:12px;
+    padding:16px 18px;overflow:auto;font-size:13px;line-height:1.6;
+  }
+  pre code{background:none;border:none;padding:0;color:#cfe6ff}
+
+  table{width:100%;border-collapse:separate;border-spacing:0;margin:14px 0;font-size:13.5px}
+  thead th{
+    text-align:left;background:var(--panel-2);color:#cfe0ff;font-weight:600;
+    padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;
+  }
+  thead th:first-child{border-radius:10px 0 0 0}
+  thead th:last-child{border-radius:0 10px 0 0}
+  tbody td{padding:10px 12px;border-bottom:1px solid rgba(42,53,80,.6);vertical-align:top}
+  tbody tr:hover td{background:rgba(90,169,255,.045)}
+  td code{white-space:nowrap}
+  .table-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+  .table-scroll table{margin:0}
+  .table-scroll thead th{position:sticky;top:0}
+
+  .badge{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap;border:1px solid}
+  .b-green{color:var(--green);border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.1)}
+  .b-yellow{color:var(--yellow);border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.1)}
+  .b-red{color:var(--red);border-color:rgba(251,113,133,.4);background:rgba(251,113,133,.1)}
+  .b-blue{color:var(--blue);border-color:rgba(96,165,250,.35);background:rgba(96,165,250,.1)}
+
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:16px 0}
+  .card{border:1px solid var(--line);background:var(--panel-2);border-radius:12px;padding:16px}
+  .card .k{font-size:26px;font-weight:700;color:var(--accent-2);line-height:1.2}
+  .card .t{font-size:13px;color:var(--muted);margin-top:4px}
+
+  .danger{border-left:3px solid var(--red);background:rgba(251,113,133,.07);padding:14px 16px;border-radius:0 12px 12px 0;margin:14px 0}
+  .warn{border-left:3px solid var(--yellow);background:rgba(251,191,36,.06);padding:14px 16px;border-radius:0 12px 12px 0;margin:14px 0}
+  .ok{border-left:3px solid var(--green);background:rgba(52,211,153,.06);padding:14px 16px;border-radius:0 12px 12px 0;margin:14px 0}
+  .danger strong{color:#ffc2cc}
+  .warn strong{color:#ffe3a3}
+  .ok strong{color:#a7f3d0}
+
+  footer{color:var(--muted);font-size:12.5px;text-align:center;margin-top:34px}
+
+  @media (max-width:920px){
+    .layout{grid-template-columns:1fr}
+    nav.toc{position:static}
+    h1{font-size:27px}
+    section{padding:20px 18px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <div class="chip">A3 Layered Communication · Debug Instrumentation</div>
+  <h1>A3 分层通信调试打点清理说明</h1>
+  <p class="sub">逐处梳理 Notify / Dispatch / Combine 三个算子、Host tiling、aclnn 与脚本中的调试打点：它是什么、为什么加、删了会不会报错、应该怎么删。</p>
+  <div class="meta">
+    <span>分支：a5_layered</span>
+    <span>对象：Ascend910_93（A3）</span>
+    <span>关键字：<code>[ln]</code> / <code>[ln-host]</code></span>
+    <span>风险分级：🟢 安全 / 🟡 需连带清理 / 🔴 禁止直接删</span>
+  </div>
+</header>
+
+<div class="callout">
+  <strong>结论先行：</strong>绝大多数打点是纯 <code>printf</code> / <code>fprintf</code> / 写 <code>/tmp</code> 文件，删除不会改变计算结果。但有 5 类东西不能直接删：<code>StageBoundary()</code> 里的 <code>SyncAll</code>、<code>ProbeFlag()</code> 的 cache invalidate、跨机 post 的超时上限、combine tiling 自定义 <code>OP_TILING_CHECK</code> 的语义、以及被日志顺带使用的成员/常量。
+</div>
+
+<div class="layout">
+<nav class="toc">
+  <h3>目录</h3>
+  <a href="#s1">1. 总体分布</a>
+  <a href="#s2">2. 构建级总开关</a>
+  <a href="#s3">3. Notify 打点</a>
+  <a href="#s4">4. Dispatch 打点</a>
+  <a href="#s5">5. Combine 打点</a>
+  <a href="#s6">6. Host 侧打点</a>
+  <a href="#s7">7. 脚本与测试</a>
+  <a href="#s8">8. 风险分级</a>
+  <a href="#s9">9. 推荐清理步骤</a>
+  <a href="#s10">10. 关键字速查</a>
+  <a href="#s11">11. 总结</a>
+</nav>
+
+<main>
+
+<section id="s1">
+  <h2><span class="num">01</span>打点总体分布</h2>
+  <div class="cards">
+    <div class="card"><div class="k">~100</div><div class="t">Notify kernel 打点行</div></div>
+    <div class="card"><div class="k">~55</div><div class="t">Dispatch kernel 打点行</div></div>
+    <div class="card"><div class="k">~17</div><div class="t">Combine kernel 打点行</div></div>
+    <div class="card"><div class="k">~35</div><div class="t">Host / tiling / aclnn 打点</div></div>
+  </div>
+
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>文件</th><th>打点形式</th><th>默认输出</th><th>性质</th></tr></thead>
+    <tbody>
+      <tr><td><code>ops/op_kernel/notify_dispatch_normal_layered.cpp</code></td><td><code>[ln]</code> + <code>LAYERED_LOG</code> / <code>TracePoint</code> / <code>StageBoundary</code></td><td>是</td><td>纯调试（StageBoundary 含功能同步）</td></tr>
+      <tr><td><code>ops/op_kernel/cam_moe_dispatch_normal_layered.cpp</code></td><td><code>[ln] dx</code> + <code>DXLOG</code> / <code>DXVERBOSE</code></td><td>DXLOG 是，DXVERBOSE 否</td><td>纯调试</td></tr>
+      <tr><td><code>ops/op_kernel/cam_moe_combine_normal_layered.cpp</code></td><td><code>[ln] cx</code> + <code>CXLOG</code></td><td>是</td><td>纯调试</td></tr>
+      <tr><td><code>ops/op_kernel/cam_moe_layered_comm.h</code></td><td><code>[ln] qpa</code> / <code>[ln] sq</code> / <code>[ln] sqtimeout</code></td><td>qpa 是，sq 否</td><td>混合（sqtimeout 是功能性超时）</td></tr>
+      <tr><td><code>deep_ep.cpp</code></td><td><code>[ln-host]</code> / <code>[host]</code> / <code>/tmp/deepep_combine_probe.log</code></td><td>是</td><td>纯调试</td></tr>
+      <tr><td><code>op_host/*layered_tiling.cc</code></td><td><code>[ln-host]</code> + <code>/tmp/deepep_tiling_*.log</code></td><td>是</td><td>混合（自定义 OP_TILING_CHECK）</td></tr>
+      <tr><td><code>op_api/aclnn_notify_dispatch_normal_layered.cpp</code></td><td><code>[ln-host]</code></td><td>是</td><td>纯调试</td></tr>
+      <tr><td><code>cam_moe_layered_comm_context.cpp</code></td><td><code>HostTrace</code> → stderr + <code>/tmp</code></td><td>A5 路径</td><td>纯调试</td></tr>
+      <tr><td><code>scripts/run_a3_layered.sh</code></td><td>grep <code>[ln]</code> / <code>last-trace.log</code></td><td>是</td><td>日志消费方</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="muted">关键字统一以 <code>[ln]</code> 开头，目的就是让 <code>scripts/run_a3_layered.sh</code> 一处 grep 全部收走。</p>
+</section>
+
+<section id="s2">
+  <h2><span class="num">02</span>构建级总开关</h2>
+  <p>三个 kernel 文件都在文件头定义了同名宏：</p>
+  <pre><code>#ifndef DEEPEP_LAYERED_DEBUG_LOG
+#define DEEPEP_LAYERED_DEBUG_LOG 1
+#endif</code></pre>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>文件</th><th>行号</th><th>默认</th></tr></thead>
+    <tbody>
+      <tr><td>notify_dispatch_normal_layered.cpp</td><td>L53-L55</td><td>1</td></tr>
+      <tr><td>cam_moe_dispatch_normal_layered.cpp</td><td>L20-L22</td><td>1</td></tr>
+      <tr><td>cam_moe_combine_normal_layered.cpp</td><td>L25-L27</td><td>1</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3>关闭方式（优先级从低到高）</h3>
+  <ol>
+    <li>编译命令加 <code>-DDEEPEP_LAYERED_DEBUG_LOG=0</code>（<code>#ifndef</code> 不会覆盖命令行定义）。</li>
+    <li>直接把文件里的默认值改成 0（会随代码提交，适合永久关闭）。</li>
+    <li>逐条删除打点（见第 9 节）。</li>
+  </ol>
+  <div class="warn">
+    <strong>注意：</strong>notify 还有 <code>DEEPEP_LAYERED_DEBUG_AIVS</code>（默认 16），只控制 <code>TracePoint</code> 从哪些 AIV 打印；dispatch 还有 <code>DEEPEP_DISPATCH_VERBOSE_TRACE</code>（默认 0），只控制 <code>DXVERBOSE</code>。combine 的 <code>CXLOG</code> 调用没有包在 <code>#if</code> 里，<strong>不能只删宏定义而保留调用</strong>，否则编译报 <code>CXLOG was not declared</code>。
+  </div>
+</section>
+
+<section id="s3">
+  <h2><span class="num">03</span>Notify 算子打点明细</h2>
+  <p class="muted">文件：<code>csrc/deepep/ops/op_kernel/notify_dispatch_normal_layered.cpp</code></p>
+
+  <h3>3.1 宏与公共函数</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>打点</th><th>作用</th><th>风险</th><th>建议</th></tr></thead>
+    <tbody>
+      <tr><td>L53-L55</td><td><code>DEEPEP_LAYERED_DEBUG_LOG</code></td><td>总开关</td><td><span class="badge b-yellow">需连带</span></td><td>保留宏，改 0</td></tr>
+      <tr><td>L62-L65</td><td><code>DEEPEP_LAYERED_DEBUG_AIVS</code> / <code>kDebugAivCount</code></td><td>限制 TracePoint 打印核数</td><td><span class="badge b-yellow">需连带</span></td><td>与 TracePoint 一起删</td></tr>
+      <tr><td>L67-L73</td><td><code>LAYERED_LOG</code></td><td>日志宏</td><td><span class="badge b-yellow">需连带</span></td><td>保留</td></tr>
+      <tr><td>L86-L136</td><td><code>DumpEndState()</code></td><td>kernel 末尾重打 window/context 绑定，trap 时保留最后现场；只算地址不解引用</td><td><span class="badge b-green">安全</span></td><td>可删；同时删 L1556-L1558 调用</td></tr>
+      <tr><td>L141-L153</td><td><code>StageBoundary(stage)</code></td><td>打印 stage 号 + 全核同步。<strong>L152 的 <code>SyncAll&lt;true&gt;()</code> 是功能同步</strong></td><td><span class="badge b-red">禁止直接删</span></td><td>只删 L144-L148 打印，保留 SyncAll</td></tr>
+      <tr><td>L162-L177</td><td><code>TracePoint(point, detail)</code></td><td>阶段内细粒度打点，id = stage*100+step</td><td><span class="badge b-green">安全</span></td><td>可整函数删，需同步删 49 处调用</td></tr>
+      <tr><td>L1474-L1482</td><td><code>[ln] boot</code></td><td>证明 kernel printf 通路可用</td><td><span class="badge b-green">安全</span></td><td>可删</td></tr>
+      <tr><td>L1487-L1493</td><td><code>[ln] tiling key 23 entered</code></td><td>证明进入 key 23 分支</td><td><span class="badge b-green">安全</span></td><td>可删</td></tr>
+      <tr><td>L1495-L1502</td><td><code>[ln] t23 data ok</code></td><td>回显 tiling 关键字段</td><td><span class="badge b-green">安全</span></td><td>可删</td></tr>
+      <tr><td>L1532-L1538</td><td><code>[ln] t23 pre-init</code></td><td>Init 前标记</td><td><span class="badge b-green">安全</span></td><td>可删</td></tr>
+      <tr><td>L1542-L1548</td><td><code>[ln] t23 post-init</code></td><td>Init 后标记</td><td><span class="badge b-green">安全</span></td><td>可删</td></tr>
+      <tr><td>L1550-L1563</td><td><code>TracePoint(1406)</code> + <code>DumpEndState()</code> + <code>[ln] t23 post-process</code></td><td>收尾现场</td><td><span class="badge b-green">安全</span></td><td>可删</td></tr>
+      <tr><td>L1564-L1570</td><td><code>[ln] done</code></td><td>正常结束标记</td><td><span class="badge b-green">安全</span></td><td>可删</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>3.2 14 个 StageBoundary 调用</h3>
+  <p>行号：L291、L293、L295、L297、L299、L301、L303、L305、L307、L309、L311、L313、L315、L317。</p>
+  <div class="danger">
+    <strong>🔴 禁止删除调用：</strong>这些调用包含 <code>SyncAll&lt;true&gt;()</code>，是 Notify 14 阶段的跨核同步点。删调用会让 Cleanup / BuildLocalRoutePlan / … 之间失去屏障，直接导致 plan 数据竞争。<strong>只能删函数内部的 printf，不能删调用。</strong>
+  </div>
+
+  <h3>3.3 各阶段 LAYERED_LOG</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>标记</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>L222-L240</td><td><code>init rank/aiv/gm/off</code></td><td>拓扑、GM 指针、plan 各段偏移</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L250-L283</td><td><code>ctx raw/sz/same/peer/qptab</code></td><td>HCCL context 与 AiRMA QP 表</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L577</td><td><code>route ...</code></td><td>本地路由分核范围</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L696</td><td><code>reduce ...</code></td><td>计数归约分片</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L752</td><td><code>outbound ...</code></td><td>出站 payload 规划</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L907-L914</td><td><code>ctl ...</code></td><td>向目标 server 发 count control 的地址</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L939-L973</td><td><code>qp/sq/qpr/mem/key</code></td><td>A3 AiRMA QP/WQ/mem key 现场</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1113</td><td><code>owner ...</code></td><td>owner 行区间</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1265</td><td><code>ack ...</code></td><td>base ack 回传地址</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1402</td><td><code>s14 bad</code></td><td>第 14 阶段 member 越界/异常</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1415</td><td><code>s14 base</code></td><td>第 14 阶段行基址采样</td><td><span class="badge b-green">安全</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>3.4 49 个 TracePoint 调用点</h3>
+  <p>id 规则：<code>stage * 100 + step</code>。用 <code>grep -n "TracePoint("</code> 可定位全部。</p>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>stage</th><th>函数</th><th>id / 行号</th></tr></thead>
+    <tbody>
+      <tr><td>Init</td><td><code>Init</code></td><td>101 L202、102 L209、103 L286</td></tr>
+      <tr><td>4</td><td><code>BuildLocalRoutePlanParallel</code></td><td>201 L427、202 L438、203 L455</td></tr>
+      <tr><td>5</td><td><code>ReduceLocalCounts</code></td><td>301 L557、401 L581、402 L584、403 L638、404 L645</td></tr>
+      <tr><td>5</td><td><code>ReduceLocalCounts</code>（后半）</td><td>501 L680、502 L693、503 L703、504 L741</td></tr>
+      <tr><td>6</td><td><code>PublishCountControls</code></td><td>601 L781</td></tr>
+      <tr><td>7</td><td><code>AggregateServerCounts</code></td><td>700 L895、701 L888、702 L992、703 L902、704 L983、705 L980、706 L988</td></tr>
+      <tr><td>8</td><td><code>ApplyProxyAggregatesToOwner</code></td><td>801 L1010、802 L1016、803 L1042、804 L1067</td></tr>
+      <tr><td>9</td><td><code>FanoutBaseAckSlicesToProxies</code></td><td>901 L1079、902 L1083、903 L1092、904 L1126</td></tr>
+      <tr><td>10</td><td><code>WaitAllBaseAckSlices</code></td><td>1001 L1143、1002 L1150</td></tr>
+      <tr><td>11</td><td><code>AssembleBaseAcksAtProxies</code></td><td>1101 L1159、1102 L1163</td></tr>
+      <tr><td>12</td><td><code>PublishBaseAcksFromProxies</code></td><td>1201 L1180、1202 L1244</td></tr>
+      <tr><td>13</td><td><code>ApplyAllReturnedRowBases</code></td><td>1300 L1258、1301 L1262、1302 L1302、1303 L1285、1304 L1282、1305 L1298</td></tr>
+      <tr><td>14</td><td><code>FinishPlan</code> / 汇总</td><td>1401 L1316、1402 L1323、1403 L1346、1404 L1371、1405 L1422、1406 L1554</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="muted">id 本身不保证与函数顺序严格一致，排障时以行号为准。</p>
+</section>
+
+<section id="s4">
+  <h2><span class="num">04</span>Dispatch 算子打点明细</h2>
+  <p class="muted">文件：<code>csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp</code></p>
+
+  <h3>4.1 宏与常量</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>名称</th><th>作用</th><th>风险</th><th>建议</th></tr></thead>
+    <tbody>
+      <tr><td>L20-L30</td><td><code>DEEPEP_LAYERED_DEBUG_LOG</code> / <code>DXLOG</code></td><td>默认日志开关</td><td><span class="badge b-yellow">需连带</span></td><td>保留宏改 0</td></tr>
+      <tr><td>L37-L46</td><td><code>DEEPEP_DISPATCH_VERBOSE_TRACE</code> / <code>DXVERBOSE</code></td><td>逐包/逐块详细日志，默认 0</td><td><span class="badge b-yellow">需连带</span></td><td>保留</td></tr>
+      <tr><td>L47</td><td><code>kDebugPacketLines = 6</code></td><td>限制异常路径每核打印条数</td><td><span class="badge b-yellow">需连带</span></td><td>与异常路径日志一起删</td></tr>
+      <tr><td>L55-L56</td><td><code>kFlagProbePollsEarly/Late</code></td><td>死锁探针触发轮次</td><td><span class="badge b-yellow">需连带</span></td><td>与 rflag 一起删</td></tr>
+      <tr><td>L61</td><td><code>kCrossPostTimeoutCycles</code></td><td><strong>跨机 post/Drain 超时上限（功能）</strong></td><td><span class="badge b-red">禁止删</span></td><td>保留，不是打点</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>4.2 一次性自检函数</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>打点</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>L98 / L274-L288</td><td><code>DumpGeometry()</code> → <code>[ln] dx geom</code></td><td>打印 ingress/send 页间距，核对页重叠</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L110 / L291-L322</td><td><code>DumpPlanValues()</code> → <code>[ln] dx planv</code></td><td>打印 Notify 写好的 plan 原始值</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L111 / L326-L366</td><td><code>DumpSendBatches()</code> → <code>[ln] dx bchk</code></td><td>发送端自检批头/成员校验和</td><td><span class="badge b-green">安全</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>删除这三个函数时，同时删 Process 里 L98 / L110 / L111 三处调用即可，无其他依赖。</p>
+
+  <h3>4.3 DXLOG（默认输出）</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>标记</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>L95</td><td><code>dx boot</code></td><td>入口参数快照</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L105/L109/L113/L117</td><td><code>dx s1</code>~<code>s4</code></td><td>四个构建阶段标记</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L570</td><td><code>dx flagsendfail</code></td><td>跨机 flag 发送失败</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L589</td><td><code>dx postfail</code></td><td>PostRdmaSend 失败</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L646</td><td><code>dx mddone</code></td><td>元数据发送完成</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L744/L746</td><td><code>dx drain/drained</code></td><td>QP drain 开始/完成</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L779-L787</td><td><code>dx rflag</code></td><td>DISPATCH_DATA_READY 轮询死锁探针</td><td><span class="badge b-yellow">需连带</span></td></tr>
+      <tr><td>L932</td><td><code>dx rdone</code></td><td>某 source server 反查项建完</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1095</td><td><code>dx stall</code></td><td>每 2^20 次循环输出三类角色进度</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1132</td><td><code>dx flagfail</code></td><td>本地 flag 写失败</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1248/L1250</td><td><code>dx fchk</code></td><td>fanout 后校验和采样</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1265 / L1350 / L1395 / L1407 / L1453 / L1470</td><td><code>dx badmc/badexp/badrow/...</code></td><td>异常 member/slot/expert 行诊断</td><td><span class="badge b-green">安全</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>4.4 DXVERBOSE（默认不输出）</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>标记</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td>L350/L363</td><td><code>dx bchk</code></td><td>发送端批头/成员校验和</td></tr>
+      <tr><td>L801</td><td><code>dx recv0</code></td><td>该 source server 无 token</td></tr>
+      <tr><td>L831</td><td><code>dx ihdr</code></td><td>接收端 ingress 头原始字</td></tr>
+      <tr><td>L853/L855</td><td><code>dx rmem</code></td><td>跨机落盘后的成员校验和</td></tr>
+      <tr><td>L882</td><td><code>dx snap</code></td><td>fanout 前后 member 段采样</td></tr>
+      <tr><td>L890</td><td><code>dx recv</code></td><td>接收批次摘要</td></tr>
+      <tr><td>L919</td><td><code>dx rhdr</code></td><td>逐 chunk 重读 ingress 头</td></tr>
+      <tr><td>L927</td><td><code>dx rchunk</code></td><td>chunk 处理完成</td></tr>
+      <tr><td>L1303/L1307/L1317</td><td><code>dx aaddr/aaddr3/nbor</code></td><td>地址截断/页重叠探针</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>4.5 调试专用成员</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>成员</th><th>用途</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td><code>dbgRflag_</code></td><td>rflag 探针轮次</td><td><span class="badge b-yellow">需连带</span></td></tr>
+      <tr><td><code>dbgRmem_</code></td><td>rmem 采样次数</td><td><span class="badge b-yellow">需连带</span></td></tr>
+      <tr><td><code>dbgSnap_</code></td><td>snap 采样次数</td><td><span class="badge b-yellow">需连带</span></td></tr>
+      <tr><td><code>dbgProbe_</code></td><td>地址探针次数</td><td><span class="badge b-yellow">需连带</span></td></tr>
+      <tr><td><code>dbgPers_/dbgSlot_/dbgBad_/dbgPkt_</code></td><td>异常路径打印限流</td><td><span class="badge b-yellow">需连带</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="s5">
+  <h2><span class="num">05</span>Combine 算子打点明细</h2>
+  <p class="muted">文件：<code>csrc/deepep/ops/op_kernel/cam_moe_combine_normal_layered.cpp</code></p>
+
+  <h3>5.1 宏</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>名称</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>L25-L27</td><td><code>DEEPEP_LAYERED_DEBUG_LOG</code></td><td>总开关</td><td><span class="badge b-yellow">需连带</span></td></tr>
+      <tr><td>L29-L35</td><td><code>CXLOG</code></td><td>日志宏；调用点未包 <code>#if</code></td><td><span class="badge b-yellow">需连带</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>5.2 打点清单</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>标记</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>L50</td><td><code>cx init0</code></td><td>Init 入口</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L73</td><td><code>cx init1</code></td><td>window/layout 算完</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L77-L79</td><td><code>cx boot</code></td><td>参数快照（bs/real/k/srv/h/lexp/oc/ck）</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L86</td><td><code>cx c1</code></td><td>owner stage 完成</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L89</td><td><code>cx c2</code></td><td>expert base fanout 完成</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L92/L94/L96/L98</td><td><code>cx c2p/c2o/c2s/c2r</code></td><td>owner/server/source ready 各屏障前</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L101/L105/L111/L115/L120</td><td><code>cx c3</code>~<code>c7</code></td><td>partial 流水线各阶段</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L155</td><td><code>cx wait</code></td><td>等待远端 flag 超时/未到时的现场</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L215</td><td><code>cx flagfail</code></td><td>跨机 flag 写失败</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L237</td><td><code>cx postfail</code></td><td>PostRdmaSend 失败</td><td><span class="badge b-green">安全</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="warn">
+    <strong>注意：</strong>L155 的 <code>cx wait</code> 位于 <code>WaitRemoteFlag</code> 轮询里，删打印不影响等待逻辑；但不要误删循环本身（它是功能同步）。
+  </div>
+</section>
+
+<section id="s6">
+  <h2><span class="num">06</span>Host 侧打点明细</h2>
+
+  <h3>6.1 deep_ep.cpp</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>打点</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>L141-L142</td><td><code>[ln-host] group=... comm=...</code></td><td>A5 分层通信域句柄</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L803-L804</td><td><code>[ln-host] launch notify rank/epoch/ctx</code></td><td>区分“算子没启动”与“启动了但 kernel 没打印”</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1033-L1045</td><td><code>/tmp/deepep_combine_probe.log</code></td><td>combine 参数快照，tiling 失败时对比</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1050-L1057</td><td><code>[host] combine launch before</code></td><td>判断卡在 host 还是 kernel</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L1061-L1066</td><td><code>[host] combine launch after</code></td><td>与 before 配对</td><td><span class="badge b-green">安全</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>6.2 三个 tiling</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>文件 / 行号</th><th>打点</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>notify tiling L102、L110</td><td><code>[ln-host] mc2 opType=8 alg=...</code></td><td>MC2 算法配置</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>notify tiling L114</td><td><code>[ln-host] mc2 tiling init/cc</code></td><td>MC2 tiling 返回码</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>notify tiling L122</td><td><code>[ln-host] tp 0 tiling enter</code></td><td>tiling 是否被调用</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>notify tiling L142</td><td><code>[ln-host] tp 1 inputs ok</code></td><td>输入/拓扑校验通过</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>notify tiling L323</td><td><code>[ln-host] tp 2 counters ok</code></td><td>计数器区大小</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>notify tiling L329</td><td><code>[ln-host] tiling world/ranks/...</code></td><td>最终 tiling 摘要</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>notify tiling L333</td><td><code>[ln-host] tp 3 mc2 ok</code></td><td>block/key 信息</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>dispatch tiling L75</td><td><code>[ln-host] dispatch-layered mc2 ...</code></td><td>dispatch MC2 配置</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>combine tiling L104</td><td><code>[ln-host] combine-layered mc2 ...</code></td><td>combine MC2 配置</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>combine tiling L70-L100</td><td><code>TilingReport()</code> + 自定义 <code>OP_TILING_CHECK</code></td><td>失败条件/行号写 <code>/tmp/deepep_tiling_stage.log</code></td><td><span class="badge b-yellow">需连带</span></td></tr>
+      <tr><td>combine tiling L147-L158</td><td><code>/tmp/deepep_tiling_probe.log</code></td><td>tiling 入口参数快照</td><td><span class="badge b-green">安全</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>6.3 aclnn notify</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>打点</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>L20</td><td><code>aclnn notify ws enter</code></td><td>GetWorkspaceSize 入口</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L25</td><td><code>aclnn notify ws ret/size</code></td><td>返回码与 workspace 大小</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L43</td><td><code>aclnn notify exec soc/hook/server</code></td><td>SoC 与 HCCL server type</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L49</td><td><code>tp 4 pre-inner</code></td><td>调 inner 前</td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L53</td><td><code>tp 5 post-inner ret</code></td><td>调 inner 后</td><td><span class="badge b-green">安全</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>6.4 combine tiling 的自定义 OP_TILING_CHECK</h3>
+  <pre><code>#undef OP_TILING_CHECK
+#define OP_TILING_CHECK(cond, log, ...)                      \
+    do {                                                     \
+        if (cond) {                                          \
+            TilingReport("fail", rank, __LINE__, 0U, #cond); \
+            log;                                             \
+            __VA_ARGS__;                                     \
+        }                                                    \
+    } while (0)</code></pre>
+  <ul>
+    <li><strong>作用：</strong>框架的 <code>OP_LOGE</code> 在当前收集方式下不可见，于是把“哪个条件失败、第几行”写到 <code>/tmp/deepep_tiling_stage.log</code>。</li>
+    <li><strong>语义：</strong>仍然保持“<code>cond</code> 为真即失败”，与框架宏一致。</li>
+    <li><strong>删除风险：</strong><span class="badge b-yellow">需连带</span> 只删 <code>TilingReport</code> 而保留宏会编译错；整块删掉可恢复框架默认宏，但会丢失行号定位；<code>rank</code> 变量可能变成未使用。</li>
+  </ul>
+
+  <h3>6.5 A5 context 创建路径</h3>
+  <p class="muted">文件：<code>csrc/deepep/cam_moe_layered_comm_context.cpp</code></p>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>行号</th><th>打点</th><th>作用</th><th>风险</th></tr></thead>
+    <tbody>
+      <tr><td>L25-L44</td><td><code>HostTrace()</code></td><td>同时写 stderr 和 <code>/tmp/deepep_layered_host.log</code></td><td><span class="badge b-green">安全</span></td></tr>
+      <tr><td>L362-L440</td><td>15 处 <code>HostTrace("enter/rankinfo/stage/fail...")</code></td><td>记录 Create 各阶段与失败步骤</td><td><span class="badge b-green">安全</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>这段只在 A5 创建 context 时执行；A3 不走。删除时要把 <code>HostTrace</code> 函数和所有调用一起删，否则编译错。</p>
+</section>
+
+<section id="s7">
+  <h2><span class="num">07</span>脚本与测试中的“打点消费方”</h2>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>文件</th><th>行号</th><th>内容</th><th>删除日志后的影响</th></tr></thead>
+    <tbody>
+      <tr><td><code>scripts/run_a3_layered.sh</code></td><td>L24/L27/L30</td><td><code>ASCEND_PROCESS_LOG_PATH</code>、<code>ASCEND_GLOBAL_LOG_LEVEL=1</code>、<code>ASCEND_SLOG_PRINT_TO_STDOUT=0</code></td><td>无影响；但级别调高后 kernel printf 可能不再落盘</td></tr>
+      <tr><td>同上</td><td>L65</td><td>grep <code>[ln]</code> / <code>[ln-host]</code> / ERROR 等</td><td>不报错，只是终端不再回显</td></tr>
+      <tr><td>同上</td><td>L76</td><td><code>grep -rh '[ln]' ... &gt; logs/last-trace.log</code></td><td>不报错，生成空文件</td></tr>
+      <tr><td>同上</td><td>L82</td><td>提示“没抓到 <code>[ln]</code> 打点”</td><td>会一直命中该提示</td></tr>
+      <tr><td><code>tests/python/deepep/run_test_internode_a3.sh</code></td><td>L39-L51</td><td><code>HCCL_BUFFSIZE</code>、<code>DEEPEP_LAYERED_RANKS_PER_SERVER</code> 等</td><td>属于功能配置，<strong>不要删</strong></td></tr>
+      <tr><td><code>tests/python/deepep/test_internode_a3.py</code></td><td>L57-L91</td><td><code>_TeeStream</code> 写 <code>logs/a3_internode_node*.log</code></td><td>属于测试基础设施，<strong>建议保留</strong></td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="s8">
+  <h2><span class="num">08</span>删除风险分级</h2>
+
+  <h3>🔴 绝对不能直接删（与功能耦合）</h3>
+  <div class="danger">
+    <ol>
+      <li><strong><code>StageBoundary()</code> 里的 <code>SyncAll&lt;true&gt;()</code></strong>：notify L141-L153，L152。14 个阶段之间的唯一全核屏障，删掉后 plan 计数/路由会数据竞争。</li>
+      <li><strong><code>ProbeFlag()</code> 的 <code>cacheReadInvalidate</code></strong>：dispatch L519-L537。不刷新 cache 会读到旧 flag，表现为随机卡死；它是功能读，不是打点。</li>
+      <li><strong><code>kCrossPostTimeoutCycles</code></strong>：dispatch L61、combine L20。删掉会退回 30-50s 静默死锁。</li>
+      <li><strong>combine tiling 的自定义 <code>OP_TILING_CHECK</code></strong>：要恢复框架宏必须整块删除 <code>#undef/#define</code>，不能只删 <code>TilingReport</code>。</li>
+      <li><strong>各 <code>Wait*</code> / <code>Try*</code> 循环本身</strong>：日志只是循环里打印；删日志时不要顺手删 <code>return false</code>、<code>StoreWords</code>、<code>CopyPeerFlag</code> 等功能语句。</li>
+    </ol>
+  </div>
+
+  <h3>🟡 删除时必须连带清理</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>对象</th><th>连带项</th></tr></thead>
+    <tbody>
+      <tr><td><code>LAYERED_LOG</code> / <code>DXLOG</code> / <code>CXLOG</code> 宏</td><td>所有调用点；否则宏未定义</td></tr>
+      <tr><td><code>TracePoint()</code></td><td>49 处调用、<code>kDebugAivCount</code>、<code>DEEPEP_LAYERED_DEBUG_AIVS</code></td></tr>
+      <tr><td><code>DumpEndState()</code></td><td>L1556-L1558 调用</td></tr>
+      <tr><td><code>DumpGeometry/DumpPlanValues/DumpSendBatches</code></td><td>Process 里 L98/L110/L111 调用</td></tr>
+      <tr><td><code>dbgRflag_</code></td><td>L777-L789 探针块、<code>kFlagProbePollsEarly/Late</code></td></tr>
+      <tr><td><code>dbgRmem_/dbgSnap_/dbgProbe_/dbgPers_/dbgSlot_/dbgBad_/dbgPkt_</code></td><td>对应异常/采样块</td></tr>
+      <tr><td><code>HostTrace()</code></td><td>所有调用点</td></tr>
+      <tr><td>自定义 <code>OP_TILING_CHECK</code></td><td><code>TilingReport</code>、<code>rank</code> 变量</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>🟢 直接删除安全</h3>
+  <div class="ok">
+    <ul>
+      <li>所有单独的 <code>printf/fprintf</code> 行（不参与控制流）。</li>
+      <li><code>/tmp/deepep_*_probe.log</code>、<code>/tmp/deepep_tiling_*.log</code>、<code>/tmp/deepep_layered_host.log</code> 的文件写入块。</li>
+      <li><code>DXVERBOSE</code> 的逐包/逐块日志。</li>
+      <li><code>Dump*</code> 函数体（只要同时删调用）。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="s9">
+  <h2><span class="num">09</span>推荐清理步骤</h2>
+
+  <h3>第 0 步：先验证“关日志不影响结果”</h3>
+  <pre><code>-DDEEPEP_LAYERED_DEBUG_LOG=0</code></pre>
+  <p>跑一遍 <code>test_internode_a3.py</code> 的正确性用例。通过后再物理删除。</p>
+
+  <h3>第 1 步：删除纯日志（低风险）</h3>
+  <ol>
+    <li><strong>notify：</strong>删 <code>DumpEndState()</code> + 调用；删 Init / 各阶段的 <code>LAYERED_LOG</code>；删入口 boot/t23/done 日志。<strong>保留</strong> <code>StageBoundary</code> 调用和 <code>SyncAll</code>。</li>
+    <li><strong>dispatch：</strong>删 <code>DumpGeometry/DumpPlanValues/DumpSendBatches</code> 及调用；删所有 <code>DXLOG</code>/<code>DXVERBOSE</code>；删 <code>dbg*</code> 成员与探针块。</li>
+    <li><strong>combine：</strong>删所有 <code>CXLOG</code> 行。</li>
+  </ol>
+
+  <h3>第 2 步：删除宏与常量</h3>
+  <ol>
+    <li>三个 kernel 的 <code>DEEPEP_LAYERED_DEBUG_LOG</code> / <code>LAYERED_LOG</code> / <code>DXLOG</code> / <code>DXVERBOSE</code> / <code>CXLOG</code>。</li>
+    <li><code>DEEPEP_LAYERED_DEBUG_AIVS</code>、<code>kDebugAivCount</code>。</li>
+    <li><code>DEEPEP_DISPATCH_VERBOSE_TRACE</code>、<code>kDebugPacketLines</code>、<code>kFlagProbePollsEarly/Late</code>。</li>
+    <li><strong>不要删</strong> <code>kCrossPostTimeoutCycles</code>。</li>
+  </ol>
+
+  <h3>第 3 步：删除 host 打点</h3>
+  <ol>
+    <li><code>deep_ep.cpp</code>：<code>[ln-host] group</code>、<code>launch notify</code>、combine probe 的 before/after。</li>
+    <li>三个 tiling 的 <code>[ln-host]</code>（保留 combine tiling 的 <code>TilingReport</code> 决策）。</li>
+    <li>aclnn notify 的 5 条。</li>
+    <li>A5 <code>HostTrace</code>（若确定不再需要）。</li>
+  </ol>
+
+  <h3>第 4 步：处理 tiling 自定义宏</h3>
+  <ul>
+    <li><strong>方案 A（推荐，保留排障能力）：</strong>保留 <code>TilingReport</code> + 自定义 <code>OP_TILING_CHECK</code>，只把 <code>fprintf</code> 定向到文件，不输出 stderr。</li>
+    <li><strong>方案 B（彻底清理）：</strong>整块删除 <code>#undef/#define</code> 与 <code>TilingReport</code>，恢复框架默认宏；确认 <code>rank</code> 变量仍被使用或一并删除。</li>
+  </ul>
+
+  <h3>第 5 步：调整脚本</h3>
+  <ul>
+    <li><code>run_a3_layered.sh</code> 的 <code>last-trace.log</code> 逻辑可保留（空文件不报错），也可改成“日志已移除”的提示。</li>
+    <li><code>test_internode_a3.py</code> 的 <code>_TeeStream</code> 与 <code>run_test_internode_a3.sh</code> 的配置<strong>不要动</strong>。</li>
+  </ul>
+
+  <h3>第 6 步：编译与回归</h3>
+  <pre><code>grep -rn "LAYERED_LOG\|DXLOG\|DXVERBOSE\|CXLOG\|\[ln\]\|\[ln-host\]\|DumpEndState\|TracePoint\|dbgRflag_\|dbgProbe_\|HostTrace\|TilingReport" csrc/deepep</code></pre>
+  <p>预期残留只应出现在注释/文档、<code>kCrossPostTimeoutCycles</code>、以及你决定保留的 <code>TilingReport</code> 方案。</p>
+  <ul>
+    <li>2 节点 × 16 卡跑 <code>test_internode_a3.py</code> 的 dispatch/combine 正确性。</li>
+    <li>确认 <code>DEEPEP_LAYERED_RANKS_PER_SERVER=16</code> 时仍进入分层。</li>
+    <li>确认 combine 的 <code>globalCombineRows</code> 与输出 diff 正常。</li>
+    <li>观察是否有新的 <code>507035</code> / <code>MTE_ERR</code> / 超时。</li>
+  </ul>
+</section>
+
+<section id="s10">
+  <h2><span class="num">10</span>日志关键字速查</h2>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>前缀</th><th>来源</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>[ln] boot</code> / <code>[ln] done</code></td><td>notify</td><td>入口 / 正常结束</td></tr>
+      <tr><td><code>[ln] stage N</code></td><td>notify</td><td>第 N 阶段开始（N=1..14）</td></tr>
+      <tr><td><code>[ln] tp &lt;id&gt; aiv &lt;n&gt; v &lt;detail&gt;</code></td><td>notify</td><td>阶段内细粒度点位</td></tr>
+      <tr><td><code>[ln] init ...</code></td><td>notify</td><td>拓扑 / GM / plan 偏移</td></tr>
+      <tr><td><code>[ln] ctx ...</code> / <code>[ln] qp ...</code></td><td>notify</td><td>HCCL context / AiRMA QP 表</td></tr>
+      <tr><td><code>[ln] route/reduce/outbound</code></td><td>notify</td><td>路由 / 归约 / 出站规划</td></tr>
+      <tr><td><code>[ln] ctl ...</code> / <code>[ln] ack ...</code></td><td>notify</td><td>count control / base ack</td></tr>
+      <tr><td><code>[ln] end ...</code></td><td>notify</td><td>kernel 末尾现场</td></tr>
+      <tr><td><code>[ln] dx boot/s1..s4</code></td><td>dispatch</td><td>构建阶段</td></tr>
+      <tr><td><code>[ln] dx geom/planv/bchk</code></td><td>dispatch</td><td>几何 / plan / 发送端自检</td></tr>
+      <tr><td><code>[ln] dx rflag/stall/drain</code></td><td>dispatch</td><td>死锁探针 / 卡住角色 / QP 收尾</td></tr>
+      <tr><td><code>[ln] dx badmc/badexp/badrow</code></td><td>dispatch</td><td>异常 member/slot/expert</td></tr>
+      <tr><td><code>[ln] cx init/boot/c1..c7</code></td><td>combine</td><td>初始化与各屏障</td></tr>
+      <tr><td><code>[ln] cx wait</code></td><td>combine</td><td>等远端 flag 的现场</td></tr>
+      <tr><td><code>[ln] qpa</code></td><td>comm</td><td>QP 描述符一次性快照</td></tr>
+      <tr><td><code>[ln] sq</code></td><td>comm</td><td>每次 ≥512B post（默认关）</td></tr>
+      <tr><td><code>[ln] sqtimeout</code></td><td>comm</td><td>SQ credit 超时，命名卡住的 QP</td></tr>
+      <tr><td><code>[ln-host] ...</code></td><td>host/tiling/aclnn</td><td>host 侧里程碑</td></tr>
+      <tr><td><code>[host] combine launch before/after</code></td><td>deep_ep</td><td>combine host 卡点</td></tr>
+      <tr><td><code>[config]</code></td><td>脚本</td><td>运行配置回显</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="s11">
+  <h2><span class="num">11</span>一句话总结</h2>
+  <div class="callout">
+    <strong>能放心删的是“只写不读”的 printf/fprintf 和 <code>/tmp</code> 探针；不能碰的是 <code>StageBoundary</code> 的 <code>SyncAll</code>、<code>ProbeFlag</code> 的 cache 失效、跨机超时上限、以及 tiling 自定义宏的语义。</strong> 最安全的路径是先把 <code>DEEPEP_LAYERED_DEBUG_LOG</code> 设为 0 跑通回归，再按第 9 节从纯日志到宏、到 host、到 tiling 分批删除。
+  </div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  A3 Layered Communication · Debug Instrumentation Cleanup Guide · 生成于仓库 a5_layered 分支
+</footer>
+</div>
+</body>
+</html>
