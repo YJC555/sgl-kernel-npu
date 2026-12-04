@@ -98,7 +98,7 @@ public:
         SyncAll<true>();
         DrainOutbound();
         SyncAll<true>();
-        DXLOG("[ln] dx s4 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
+        DXLOG("[ln] dx s4 aiv=%u rank=%u\n", static_cast<uint32_t>(GetBlockIdx()), info_.epRankId);
     }
 
 private:

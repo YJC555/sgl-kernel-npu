@@ -87,9 +87,13 @@ public:
         CXLOG("[ln] cx c2 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
         if (GetBlockIdx() == 0U) {  // 全卡barrier
             PublishOwnerReady();
+            CXLOG("[ln] cx c2p aiv=0 rank=%u\n", info_.epRankId);
             WaitOwnerReady();
+            CXLOG("[ln] cx c2o aiv=0 rank=%u\n", info_.epRankId);
             PublishServerReady();
+            CXLOG("[ln] cx c2s aiv=0 rank=%u\n", info_.epRankId);
             WaitServerReady();
+            CXLOG("[ln] cx c2r aiv=0 rank=%u\n", info_.epRankId);
         }
         SyncAll<true>();
         CXLOG("[ln] cx c3 aiv=%u\n", static_cast<uint32_t>(GetBlockIdx()));
@@ -146,10 +150,10 @@ private:
             // printing is the lane we are stuck on.
             ++polls;
             if ((polls & ((1U << 20U) - 1U)) == 0U) {
-                CXLOG("[ln] cx wait aiv=%u off=%x seen=%x.%x expect=%x.%x\n", static_cast<uint32_t>(GetBlockIdx()),
-                      static_cast<uint32_t>(offset), static_cast<uint32_t>(seen >> 32U),
-                      static_cast<uint32_t>(seen), static_cast<uint32_t>(Expected(phase) >> 32U),
-                      static_cast<uint32_t>(Expected(phase)));
+                CXLOG("[ln] cx wait aiv=%u rank=%u off=%x seen=%x.%x expect=%x.%x\n",
+                      static_cast<uint32_t>(GetBlockIdx()), info_.epRankId, static_cast<uint32_t>(offset),
+                      static_cast<uint32_t>(seen >> 32U), static_cast<uint32_t>(seen),
+                      static_cast<uint32_t>(Expected(phase) >> 32U), static_cast<uint32_t>(Expected(phase)));
             }
             AscendC::GetSystemCycle();
         }
