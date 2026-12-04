@@ -80,10 +80,11 @@ void TilingReport(const char *kind, int64_t rank, int line, uint64_t value, cons
 
 // Shadow the framework macro in this translation unit only: same behaviour, but
 // a rejected check reports its line number instead of vanishing into OP_LOGE.
+// The framework semantics are "fail when cond holds", not "fail when cond is false".
 #undef OP_TILING_CHECK
 #define OP_TILING_CHECK(cond, log, ...)                      \
     do {                                                     \
-        if (!(cond)) {                                       \
+        if (cond) {                                          \
             TilingReport("fail", rank, __LINE__, 0U, #cond);  \
             log;                                             \
             __VA_ARGS__;                                     \
