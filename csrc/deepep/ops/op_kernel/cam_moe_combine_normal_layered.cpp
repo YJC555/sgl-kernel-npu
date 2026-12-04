@@ -47,6 +47,7 @@ public:
                                 LocalTensor<uint8_t> &hcommUb)
     {
         info_ = tiling;
+        CXLOG("[ln] cx init0 aiv=%u rank=%u\n", static_cast<uint32_t>(GetBlockIdx()), info_.epRankId);
         header_ = (__gm__ PlanHeader *)layeredPlan;
         plan_ = (__gm__ int32_t *)layeredPlan;
         recv_ = (__gm__ T *)recvX;
@@ -69,6 +70,7 @@ public:
         layout_ = MakeCombineWindowLayout(base, info_.serverNum, info_.ranksPerServer, localExperts_, ownerCapacity,
                                           info_.realMaxBs, info_.h, info_.elementBytes);
         comm_.Init(info_.epRankId, roceContext, hcommUb, info_.isHybridDeployment != 0U);
+        CXLOG("[ln] cx init1 aiv=%u rank=%u\n", static_cast<uint32_t>(GetBlockIdx()), info_.epRankId);
         in_ = (__gm__ uint8_t *)comm_.WindowIn(info_.epRankId);
         outWindow_ = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
         epoch_ = info_.epoch;
