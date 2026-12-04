@@ -498,7 +498,20 @@ def test_main(
                 "async_finish": False,
                 "topk_weights": handle[topk_weights_idx],
             }
-            combined_x, combined_topk_weights, event = buffer.combine(**combine_args)
+            try:
+                combined_x, combined_topk_weights, event = buffer.combine(**combine_args)
+            except Exception:
+                # spawn workers do not forward stderr, so an assertion raised
+                # inside internode_combine leaves no trace in the launcher log.
+                # Mirror it to stdout and a per-rank file so the failing host
+                # assert (file:line) is recoverable.
+                import traceback
+
+                tb = traceback.format_exc()
+                print(f"[Rank {rank}] [combine-error]\n{tb}", flush=True)
+                with open(f"/tmp/rank{rank}_combine_err.log", "w", encoding="utf-8") as err_file:
+                    err_file.write(tb)
+                raise
             check_x = combined_x.float()
             ref_x = x_pure_rand if current_x is x_pure_rand else x
             mask = ~torch.all(topk_idx == -1, dim=1)
