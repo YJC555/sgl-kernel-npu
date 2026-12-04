@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeepEP 分层算子调试打点清单（A3 双机 32 卡）</title>
+<style>
+  :root{
+    --bg:#0f1216; --panel:#161b22; --line:#2a313c; --text:#e6edf3; --muted:#9aa7b4;
+    --host:#7c9cff; --kernel:#5dd39e; --test:#f0b429; --del:#ff7b72; --keep:#5dd39e;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font-family:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+       line-height:1.65;font-size:15px}
+  .wrap{max-width:1180px;margin:0 auto;padding:40px 24px 80px}
+  h1{font-size:28px;margin:0 0 8px;letter-spacing:.3px}
+  .sub{color:var(--muted);margin-bottom:28px;font-size:14px}
+  h2{font-size:20px;margin:38px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+  h3{font-size:16px;margin:22px 0 8px;color:#cfd8e3}
+  p{color:#c8d2dd}
+  code{font-family:"Cascadia Code",Consolas,monospace;font-size:12.5px;
+       background:#1f2630;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+  .chip{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line)}
+  .chip.host{color:var(--host);border-color:#3b4d7a}
+  .chip.kernel{color:var(--kernel);border-color:#2f6b52}
+  .chip.test{color:var(--test);border-color:#6b5520}
+  .chip.del{color:var(--del);border-color:#6b2f2c}
+  .chip.keep{color:var(--keep);border-color:#2f6b52}
+  table{width:100%;border-collapse:collapse;margin:12px 0 6px;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:#1b2129;color:#cfd8e3;font-weight:600;position:sticky;top:0}
+  tr:nth-child(even) td{background:#151a20}
+  .loc{white-space:nowrap;font-family:Consolas,monospace;font-size:12px;color:#9fb6cf}
+  .m{font-family:Consolas,monospace;font-size:12px;color:#a5d6ff;white-space:nowrap}
+  .note{background:#1b2129;border-left:3px solid var(--host);padding:10px 14px;border-radius:0 6px 6px 0;margin:14px 0;color:#c8d2dd;font-size:14px}
+  .note.warn{border-left-color:var(--test)}
+  ul{padding-left:22px} li{margin:4px 0;color:#c8d2dd}
+  .kv{color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>DeepEP 分层算子调试打点清单</h1>
+<div class="sub">
+场景：A3 双机（61.47.19.70 / 61.47.19.71）× 16 卡 = 32 rank；测试
+<code>tests/python/deepep/test_internode_a3.py</code>（hidden=7168, k=8, bs=64, experts=256）。
+用于定位 <code>CamMoeDispatchNormalLayered</code> / <code>CamMoeCombineNormalLayered</code> 在跨机分层模式下的挂死与数值错误。
+基线提交：<code>4aa4f33</code>（分支 <code>a5_layered</code>）。
+</div>
+
+<div class="note">
+<b>阅读方式：</b>每条打点给出「位置 / 上下文 / 阶段 / 作用 / 清理动作」。
+<code>[ln]</code> 前缀是刻意统一的，便于 <code>scripts/run_a3_layered.sh</code> 与 <code>last-trace.log</code> 一次 grep 收全。
+</div>
+
+<h2>一、总览</h2>
+<table>
+  <tr><th style="width:120px">层</th><th>文件</th><th style="width:90px">打点数</th><th>作用概述</th></tr>
+  <tr><td><span class="chip host">host</span></td>
+      <td><code>csrc/deepep/ops/op_host/cam_moe_combine_normal_layered_tiling.cc</code></td>
+      <td>6</td><td>tiling 失败行定位（OP_LOGE 不进日志）、入口参数、mc2 算法、workspace</td></tr>
+  <tr><td><span class="chip host">host</span></td>
+      <td><code>csrc/deepep/deep_ep.cpp</code></td>
+      <td>5</td><td>combine 调用前后（host 是否真的发起了 aclnn）</td></tr>
+  <tr><td><span class="chip host">host</span></td>
+      <td><code>cam_moe_layered_comm_context.cpp</code>、两个 tiling、aclnn notify</td>
+      <td>12</td><td>建链窗口、mc2 配置、notify 算子调用链</td></tr>
+  <tr><td><span class="chip kernel">kernel</span></td>
+      <td><code>csrc/deepep/ops/op_kernel/cam_moe_combine_normal_layered.cpp</code></td>
+      <td>19</td><td>combine 七个阶段、四次 flag 握手、等待/失败</td></tr>
+  <tr><td><span class="chip kernel">kernel</span></td>
+      <td><code>csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp</code></td>
+      <td>26</td><td>dispatch 四段、窗口几何、plan、流水线死锁探针</td></tr>
+  <tr><td><span class="chip kernel">kernel</span></td>
+      <td><code>csrc/deepep/ops/op_kernel/cam_moe_layered_comm.h</code></td>
+      <td>4</td><td>QP 首次发送的远端地址、SQ credit 超时、Drain 超时</td></tr>
+  <tr><td><span class="chip kernel">kernel</span></td>
+      <td><code>csrc/deepep/ops/op_kernel/notify_dispatch_normal_layered.cpp</code></td>
+      <td>21 块</td><td>notify 辅助算子的老路径打点（<code>#if DEEPEP_LAYERED_DEBUG_LOG</code> 包裹）</td></tr>
+  <tr><td><span class="chip test">test</span></td>
+      <td><code>tests/python/deepep/test_internode_a3.py</code></td>
+      <td>—</td><td><b>正常打印，保留</b>：每 rank 阶段日志、combine 异常镜像</td></tr>
+</table>
+
+<h2>二、Host 侧打点</h2>
+
+<h3>2.1 combine tiling（<code>cam_moe_combine_normal_layered_tiling.cc</code>）</h3>
+<table>
+  <tr><th style="width:120px">位置</th><th style="width:190px">打点</th><th style="width:170px">上下文</th><th>阶段与作用</th><th style="width:70px">动作</th></tr>
+  <tr><td class="loc">L72-L79</td><td class="m">[tiling-%s] rank= line= value= cond=</td>
+      <td><code>TilingReport()</code>，追加写 <code>/tmp/deepep_tiling_stage.log</code></td>
+      <td>tiling 期间。框架 <code>OP_LOGE</code> 落不到采集日志，这里把失败检查的<b>源码行号与条件原文</b>落盘，用于回答「tiling 到底在哪一行失败」。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L84-L92</td><td class="m">#undef / #define OP_TILING_CHECK</td>
+      <td>本编译单元内覆盖框架宏</td>
+      <td>tiling 期间。保留框架「cond 成立即失败」语义，额外插入 <code>TilingReport("fail", …, __LINE__, …, #cond)</code>。曾是定位 <code>line=123</code> 伪命中的关键。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L104</td><td class="m">[ln-host] combine-layered mc2 opType=8 alg=… engine=aiv</td>
+      <td><code>ConfigureMc2()</code> 末尾，stderr</td>
+      <td>tiling 阶段。确认跨机用的 HCCL 算法是 <code>AlltoAll=level1:hierarchy</code>（同号卡建链），而不是 fullmesh 全交叉。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L147</td><td class="m">[tiling] rank= world= experts= rps= topk= maxBs= owner= inv= win= rows= outRows= hidden=</td>
+      <td>tiling 入口，写 <code>/tmp/deepep_tiling_probe.log</code></td>
+      <td>tiling 入口。核对 16 个 rank 的入参是否一致（尤其 <code>ranks_per_server=16</code>、<code>owner_capacity</code>、<code>window_capacity</code>、<code>invocation_id</code>）。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L285</td><td class="m">[tiling-milestone] … cond=mc2</td>
+      <td><code>ConfigureMc2</code> 调用之后</td>
+      <td>tiling 中段。证明 mc2 配置已完成，把故障范围切到「mc2 之后」。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L335</td><td class="m">[tiling-ok] rank= line=335 value=&lt;workspace&gt; cond=</td>
+      <td><code>return GRAPH_SUCCESS</code> 之前</td>
+      <td>tiling 结束。与 <code>indv_executor</code> 的 <code>Tiling outputs</code> 对照，用来否定「tiling 失败」的误判（实测 workspace=16777216）。</td>
+      <td><span class="chip del">删除</span></td></tr>
+</table>
+
+<h3>2.2 combine 调用（<code>deep_ep.cpp</code>）</h3>
+<table>
+  <tr><th style="width:120px">位置</th><th style="width:200px">打点</th><th style="width:170px">上下文</th><th>阶段与作用</th><th style="width:70px">动作</th></tr>
+  <tr><td class="loc">L141</td><td class="m">[ln-host] group=… comm=…</td>
+      <td>layered 上下文初始化</td>
+      <td>建链。确认 EP group 名称与通信上下文指针。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L803</td><td class="m">[ln-host] launch notify rank= epoch= ctx=</td>
+      <td>notify 算子启动前</td>
+      <td>dispatch 前序。确认 epoch（=flag 高 32 位）与 invocation 对应。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L1030-L1046</td><td class="m">[host] rank= args world= nvl= experts= bs= maxBs= hidden= topk= owner= …</td>
+      <td>layered combine 分支，stdout + <code>/tmp/deepep_combine_probe.log</code></td>
+      <td>combine host 入口。核对 host 传给 aclnn 的 14 个 attr 与 plan header 是否一致。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L1050</td><td class="m">[host] rank= combine launch before inv=</td>
+      <td><code>EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, …)</code> 之前</td>
+      <td>确定「host 是否真的发起了 kernel」——曾用它证明 node1 rank16 的 host 根本没走到 combine。</td>
+      <td><span class="chip del">删除</span></td></tr>
+  <tr><td class="loc">L1061</td><td class="m">[host] rank= combine launch after</td>
+      <td>同一个 <code>EXEC_NPU_CMD</code> 之后</td>
+      <td>与 before 配对，区分「卡在 kernel 里」与「aclnn 返回后卡住」。</td>
+      <td><span class="chip del">删除</span></td></tr>
+</table>
+
+<h3>2.3 其他 host 打点</h3>
+<table>
+  <tr><th style="width:230px">文件</th><th style="width:110px">位置</th><th style="width:210px">打点</th><th>作用</th><th style="width:70px">动作</th></tr>
+  <tr><td><code>cam_moe_layered_comm_context.cpp</code></td><td class="loc">L37 / L41</td>
+      <td class="m">[ln-host] &lt;buffer&gt;</td>
+      <td>建链：输出每层 group / server / rank 的组织结果，stderr 与文件各一份。</td><td><span class="chip del">删除</span></td></tr>
+  <tr><td><code>cam_moe_dispatch_normal_layered_tiling.cc</code></td><td class="loc">L75</td>
+      <td class="m">[ln-host] dispatch-layered mc2 opType=8 alg=…</td>
+      <td>dispatch tiling 选用的 mc2 算法。</td><td><span class="chip del">删除</span></td></tr>
+  <tr><td><code>notify_dispatch_normal_layered_tiling.cc</code></td><td class="loc">L102 / 110 / 114 / 122 / 142 / 323 / 329 / 333</td>
+      <td class="m">[ln-host] tp 0..3 …</td>
+      <td>notify 老路径 tiling 的四个断点（进入、入参、计数器字节、mc2 结果、最终几何）。</td><td><span class="chip del">删除</span></td></tr>
+  <tr><td><code>aclnn_notify_dispatch_normal_layered.cpp</code></td><td class="loc">L20 / 25 / 43 / 49 / 53</td>
+      <td class="m">[ln-host] aclnn notify ws/exec/tp 4/tp 5 …</td>
+      <td>notify aclnn 的 workspace 与两段执行，定位 notify 内部挂点。</td><td><span class="chip del">删除</span></td></tr>
+</table>
+
+<h2>三、Kernel 侧打点</h2>
+
+<h3>3.1 combine（<code>cam_moe_combine_normal_layered.cpp</code>，宏 <code>CXLOG</code>）</h3>
+<div class="kv">宏开关：<code>DEEPEP_LAYERED_DEBUG_LOG</code>，默认 1；关闭后所有 <code>CXLOG</code> 编译为空语句。</div>
+<table>
+  <tr><th style="width:95px">位置</th><th style="width:120px">标记</th><th style="width:230px">上下文（函数 / 位置）</th><th>阶段与作用</th></tr>
+  <tr><td class="loc">L50</td><td class="m">cx init0</td><td><code>Init()</code> 入口</td><td>Init：确认 kernel 被调度、<code>info_.epRankId</code> 正确。</td></tr>
+  <tr><td class="loc">L73</td><td class="m">cx init1</td><td><code>comm_.Init()</code> 之后、取窗口之前</td><td>Init：区分「通信上下文初始化卡住」与「窗口地址获取后卡住」。</td></tr>
+  <tr><td class="loc">L77</td><td class="m">cx boot</td><td><code>Init()</code> 末尾</td><td>Init：打印 bs / realMaxBs / k / serverNum / h / localExperts / ownerCapacity / chunkPackets，核对 tiling 下发的几何。</td></tr>
+  <tr><td class="loc">L86</td><td class="m">cx c1</td><td><code>StageOwnerRowsAndBases()</code> + 全卡 SyncAll 之后</td><td>阶段 1：本地 owner 行搬运与专家基址构建完成。</td></tr>
+  <tr><td class="loc">L89</td><td class="m">cx c2</td><td><code>FanoutExpertBases()</code> + SyncAll 之后</td><td>阶段 2：专家基址已广播给同 server 其余 15 个 rank。</td></tr>
+  <tr><td class="loc">L92</td><td class="m">cx c2p</td><td><code>PublishOwnerReady()</code> 之后（block0）</td><td>阶段 3a：已向本 server 16 个 proxy 写 <code>COMBINE_OWNER_READY</code>。</td></tr>
+  <tr><td class="loc">L94</td><td class="m">cx c2o</td><td><code>WaitOwnerReady()</code> 之后（block0）</td><td>阶段 3b：本 server 16 个 owner 全部就绪。缺失即卡在 owner barrier。</td></tr>
+  <tr><td class="loc">L96</td><td class="m">cx c2s</td><td><code>PublishServerReady()</code> 之后（block0）</td><td>阶段 3c：已向两个 server 发布 <code>COMBINE_GLOBAL_READY</code>。</td></tr>
+  <tr><td class="loc">L98</td><td class="m">cx c2r</td><td><code>WaitServerReady()</code> 之后（block0）</td><td>阶段 3d：两个 server 的 GLOBAL_READY 都到齐。曾是 32 卡挂死的准确位置。</td></tr>
+  <tr><td class="loc">L101</td><td class="m">cx c3</td><td>barrier 之后</td><td>阶段 4：全卡进入 partial 流水线。</td></tr>
+  <tr><td class="loc">L105</td><td class="m">cx c4</td><td><code>RunPartialPipeline()</code> + SyncAll 之后</td><td>阶段 5：本 rank 的 partial 全部发出。</td></tr>
+  <tr><td class="loc">L111</td><td class="m">cx c5</td><td><code>WaitSourcePartials()</code> + SyncAll 之后</td><td>阶段 6：两个 server 的 partial 都收齐，准备求和。</td></tr>
+  <tr><td class="loc">L115</td><td class="m">cx c6</td><td><code>FinalizeOutput()</code> + SyncAll 之后</td><td>阶段 7：加权求和并写出 <code>combined_x</code>。</td></tr>
+  <tr><td class="loc">L120</td><td class="m">cx c7</td><td><code>DrainOutbound()</code> 之后</td><td>阶段 8：回收完成，kernel 正常结束。日志里 c7 的数量≈调用次数×40 核。</td></tr>
+  <tr><td class="loc">L146-L158</td><td class="m">cx wait … off= seen= expect=</td><td><code>WaitFlag()</code> 每 2^20 次轮询</td><td>等待类故障的核心证据：<code>off</code> 可对到 <code>MakeCombineWindowLayout</code> 的六个阶段 offset，<code>expect=&lt;epoch&gt;.&lt;phase&gt;</code> 直接指明在等哪个阶段。</td></tr>
+  <tr><td class="loc">L211-L217</td><td class="m">cx flagfail</td><td><code>SendFlag()</code> 的 <code>PostReadyFlag</code> 超时</td><td>跨机 flag 发不出去（SQ credit 用尽 / QP 异常）。属于失败诊断。</td></tr>
+  <tr><td class="loc">L233-L241</td><td class="m">cx postfail</td><td><code>SendPayload()</code> 的 <code>PostRdmaSend</code> 超时</td><td>跨机 partial 发送失败；配合返回值改造，失败时不再发布 <code>SOURCE_READY</code>。</td></tr>
+</table>
+
+<h3>3.2 dispatch（<code>cam_moe_dispatch_normal_layered.cpp</code>，宏 <code>DXLOG / DXVERBOSE</code>）</h3>
+<table>
+  <tr><th style="width:95px">位置</th><th style="width:130px">标记</th><th style="width:230px">上下文</th><th>阶段与作用</th></tr>
+  <tr><td class="loc">L95</td><td class="m">dx boot</td><td><code>Init()</code></td><td>Init：rank / rankInServer / bs / maxBs / k / serverNum / h / chunkPackets / localExperts。</td></tr>
+  <tr><td class="loc">L105</td><td class="m">dx s1</td><td><code>BuildBatchMeta()</code> + SyncAll 之后</td><td>阶段 1：批元数据构建完成。</td></tr>
+  <tr><td class="loc">L109</td><td class="m">dx s2</td><td><code>BuildRecordsParallel()</code> + <code>InitPipelineScratch()</code> 之后</td><td>阶段 2：发送记录与流水线缓冲就绪。</td></tr>
+  <tr><td class="loc">L113</td><td class="m">dx s3</td><td><code>RunPipeline()</code> 之后</td><td>阶段 3：全部收发流水线完成。缺失说明卡在流水线（配 <code>dx stall</code> 定位）。</td></tr>
+  <tr><td class="loc">L117</td><td class="m">dx s4</td><td><code>DrainOutbound()</code> 之后</td><td>阶段 4：kernel 正常结束。rank16 曾停在 <code>dx drain … dst=0</code> 而无 <code>drained</code>，即卡在 QP 完成等待。</td></tr>
+  <tr><td class="loc">L283</td><td class="m">dx geom</td><td><code>DumpGeometry()</code></td><td>Init 后：payload/ingress/server flag 各段偏移、gap、<code>winB</code>（窗口字节数）、recordStride、轮数。</td></tr>
+  <tr><td class="loc">L302 / 314 / 319</td><td class="m">dx planv</td><td><code>DumpPlanValues()</code></td><td>阶段 2：plan 里的包计数、发送/接收 ingress、元数据段是否与 host 一致。</td></tr>
+  <tr><td class="loc">L570</td><td class="m">dx flagsendfail</td><td><code>SendFlagToRank()</code> 超时</td><td>跨机 flag 发送失败诊断。</td></tr>
+  <tr><td class="loc">L589</td><td class="m">dx postfail</td><td><code>SendPayload</code> 类路径的 <code>PostRdmaSend</code> 超时</td><td>跨机数据发送失败诊断。</td></tr>
+  <tr><td class="loc">L646</td><td class="m">dx mddone</td><td>某 target server 的元数据发完</td><td>阶段 3：按 server 观察元数据进度。</td></tr>
+  <tr><td class="loc">L744 / 746</td><td class="m">dx drain / dx drained</td><td><code>DrainOutbound()</code> 起止</td><td>阶段 4：定位到具体 <code>dst</code> 的 QP 是否完成。</td></tr>
+  <tr><td class="loc">L782</td><td class="m">dx rflag</td><td><code>WaitFlag</code> 类轮询（带 <code>hdr</code>、<code>ing</code>）</td><td>阶段 3：区分「数据到了 flag 没到」与「数据也没到」。由 <code>kFlagProbePollsEarly/Late</code> 两个阈值触发。</td></tr>
+  <tr><td class="loc">L932</td><td class="m">dx rdone</td><td>某 source server 接收完成</td><td>阶段 3：按 server 观察接收进度。</td></tr>
+  <tr><td class="loc">L1095</td><td class="m">dx stall snd= rcv= own=</td><td><code>RunPipeline()</code> 外层循环</td><td>阶段 3 死锁探针：用掩码一次说清「发不出去 / 收不到 / owner 未消费」。</td></tr>
+  <tr><td class="loc">L1132</td><td class="m">dx flagfail</td><td>跨机 flag 超时</td><td>同 <code>flagsendfail</code>，另一路径。</td></tr>
+  <tr><td class="loc">L1248 / 1250</td><td class="m">dx fchk</td><td>接收侧 flag/成员校验</td><td>阶段 3：校验成员字与掩码是否合法。</td></tr>
+  <tr><td class="loc">L1396</td><td class="m">dx badmc</td><td>成员上限检查失败</td><td>数据面异常：成员数越界。</td></tr>
+  <tr><td class="loc">L1454</td><td class="m">dx badexp</td><td>专家 id 越界</td><td>数据面异常：plan 与成员不一致。</td></tr>
+  <tr><td class="loc">L1471</td><td class="m">dx badrow</td><td>行号越界</td><td>数据面异常：row 超出 staging 区。</td></tr>
+</table>
+<div class="kv">辅助函数与常量（纯打点用途）：<code>DumpGeometry()</code>、<code>DumpPlanValues()</code>、<code>DumpSendBatches()</code>、<code>kDebugPacketLines</code>、<code>kFlagProbePollsEarly/Late</code>、<code>DXVERBOSE</code>（默认关闭）。</div>
+
+<h3>3.3 通信层（<code>cam_moe_layered_comm.h</code>）</h3>
+<table>
+  <tr><th style="width:95px">位置</th><th style="width:150px">标记</th><th style="width:210px">上下文</th><th>作用</th></tr>
+  <tr><td class="loc">L170-L180</td><td class="m">[ln] qpa aiv= dst= dva= rkey= raddr= rsz= head= tail= buf= db=</td><td><code>PostRdmaSend()</code> 中每个 QP 首次发送（且 <code>GetBlockIdx()&lt;16</code>、<code>head==0</code>）</td><td>唯一能直接看到「WQE 要写的远端地址」的打点：<code>dva</code> 是否落在 <code>[raddr, raddr+rsz)</code>、<code>rsz</code> 是否够。用它确认了 32 卡时 <code>winB=2GB</code>、<code>rsz=0x80000000</code>，排除了窗口越界。</td></tr>
+  <tr><td class="loc">L198</td><td class="m">[ln] sqtimeout dst= head= tail= depth= bytes=</td><td><code>PostRdmaSend()</code> 等 SQ credit 超时</td><td>单个 QP 卡住时给出 head/tail/depth，避免整算子 30-50s 静默超时。</td></tr>
+  <tr><td class="loc">L209</td><td class="m">[ln] sq dst= head= tail= depth= bytes=</td><td>每次发送（由 <code>DEEPEP_LAYERED_SQ_TRACE</code> 控制，默认关）</td><td>排查「post 了但硬件没消费」，默认关闭以免刷屏。</td></tr>
+  <tr><td class="loc">L470-L484</td><td class="m">[ln] draintimeout aiv= rank= dst= h= t= d=</td><td><code>Drain()</code> 超时</td><td>Drain 改为有界后，<code>h-t</code> 直接给出未完成 WQE 数；同时把「等相等」改为有符号差比较。</td></tr>
+</table>
+
+<h3>3.4 notify（<code>notify_dispatch_normal_layered.cpp</code>）</h3>
+<p>该文件的打点全部包在 <code>#if DEEPEP_LAYERED_DEBUG_LOG</code> 中，共 21 处（L67、88、143、164、218、575、694、751、903、923、930、1112、1263、1275、1474、1487、1495、1532、1542、1550、1564），是 dispatch 调试阶段遗留的阶段性 / 逐包打印。清理时按同一规则删除。</p>
+
+<h2>四、测试侧打印（保留）</h2>
+<table>
+  <tr><th style="width:180px">位置</th><th style="width:210px">打印</th><th>说明</th></tr>
+  <tr><td class="loc">test_internode_a3.py L52-L54</td><td class="m">[Rank N] [stage] message</td><td><code>log_rank()</code>，同时写 stdout 与 <code>logs/a3_internode_node*.log</code>。这是判断「跑到哪一步」的主线。</td></tr>
+  <tr><td class="loc">L522-L530</td><td class="m">[correctness] combine done … diff= / passed</td><td>combine 的数值结论：<code>diff</code> 与阈值（bf16 1e-5）。32 卡实测 <code>diff ≤ 3e-6</code>。</td></tr>
+  <tr><td class="loc">L501-L514</td><td class="m">[Rank N] [combine-error] + /tmp/rankN_combine_err.log</td><td>spawn 不转发 stderr，这里把异常 traceback 镜像到 stdout 和临时文件，否则 host 侧 assert 无痕。</td></tr>
+  <tr><td class="loc">L675</td><td class="m">[done] test_main 全部完成</td><td>每个 rank 的收尾行；测试没有跨 rank 汇总，通过与否由退出码体现。</td></tr>
+</table>
+
+<h2>五、同期保留的功能性改动（不是打点）</h2>
+<ul>
+  <li><b>Drain 有界化</b>（<code>cam_moe_layered_comm.h</code>）：完成判断改为 <code>(int32_t)(*tail - submitted) &gt;= 0</code>，超时返回 false 而不是无限等待。</li>
+  <li><b>combine 只算本 server 贡献</b>（<code>BuildPartialPacket</code>）：<code>ownerRank / ranksPerServer != server_</code> 的成员跳过；对端贡献由对端 mirror rank 计算，经 <code>sourceReturnBase[target]</code> 区域回传后求和。</li>
+  <li><b>partial 发送失败不发布 SOURCE_READY</b>：<code>SendPayload</code> 返回 <code>bool</code>，失败时 <code>nextChunk</code> 不推进并由外层重试。</li>
+  <li><b>跨机 flag 刷写</b>：<code>SendFlag</code> 在 <code>PostReadyFlag</code> 前 <code>cacheWriteThrough</code> + <code>PipeBarrier</code>；payload 逐块刷写。</li>
+  <li><b>GM→UB→GM 事件</b>：统一 <code>MTE2_MTE3</code>（<code>CopyBytes</code> / <code>CopyPeerBytes</code>）。</li>
+  <li><b>tiling 常量</b>：<code>MAX_RANKS_PER_SERVER=16</code>；<code>windowCapacity</code> 检查仅在 <code>__DAV_C310__</code> 下生效。</li>
+</ul>
+
+<h2>六、a5_layered 清理范围</h2>
+<div class="note warn">
+删除：第二、三节中所有 <code>[tiling-*]</code>、<code>[ln-host]</code>、<code>[host]</code>、<code>[ln]</code> 打印，以及只服务于打印的辅助函数、常量、<code>/tmp</code> 写文件代码和宏开关。<br>
+保留：第五节的功能性改动；测试侧第四节的全部打印。
+</div>
+
+<h2>七、如何重新打开</h2>
+<ul>
+  <li>kernel：<code>DEEPEP_LAYERED_DEBUG_LOG</code> 控制 <code>CXLOG/DXLOG</code>；<code>DEEPEP_LAYERED_SQ_TRACE</code> 控制逐次发送的 <code>[ln] sq</code>。</li>
+  <li>host：<code>/tmp/deepep_tiling_stage.log</code>、<code>/tmp/deepep_tiling_probe.log</code>、<code>/tmp/deepep_combine_probe.log</code> 为追加写，复跑前需 <code>rm -f</code>。</li>
+  <li>设备日志：<code>logs/cann/debug/plog/plog-&lt;pid&gt;_&lt;ts&gt;.log</code>，每个 rank 一个 pid，单进程会轮转多个文件；按进程取用 <code>grep -a -h … plog-&lt;pid&gt;*.log</code>。</li>
+  <li>每核 printf 是环形缓冲，高音量时会挤掉较早的 marker，因此「marker 缺失」不能单独作为结论。</li>
+</ul>
+
+</div>
+</body>
+</html>
