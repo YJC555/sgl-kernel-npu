@@ -638,6 +638,7 @@ private:
                                  Phase::DISPATCH_CHUNK_READY);  // 通知server内每个rank，该chunk ready
         const uint32_t begin = chunk * info_.dispatchChunkPackets;
         const uint32_t end = min(packets, begin + info_.dispatchChunkPackets);
+        PersistReverseBatch(sourceServer, batch, meta, begin, end);  // 建立反查项
         ++next;
         StoreWords(state + info_.serverNum + sourceServer, &next, 1U);
         if (next > chunks) {
