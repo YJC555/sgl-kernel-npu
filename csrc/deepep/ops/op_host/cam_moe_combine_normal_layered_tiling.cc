@@ -101,7 +101,6 @@ void ConfigureMc2(CamMoeCombineNormalLayeredTilingData *data, const std::string 
     config.SetCommEngine(mc2tiling::AIV_ENGINE);
     config.GetTiling(data->normal.mc2InitTiling);
     config.GetTiling(data->normal.mc2CcTiling1);
-    std::fprintf(stderr, "[ln-host] combine-layered mc2 opType=8 alg=%s engine=aiv\n", algConfig);
     config.SetGroupName(tpGroup);
     config.SetOpType(6U);
     config.SetAlgConfig("AllGather=level0:ring");

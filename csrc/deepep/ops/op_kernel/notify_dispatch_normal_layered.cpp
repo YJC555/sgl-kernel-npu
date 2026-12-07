@@ -42,19 +42,14 @@ static_assert(CACHE_LINE_ISOLATION_BYTES % AscendC::CACHE_LINE_SIZE == 0U,
 // cross-core sync, so one compact marker per stage printed from AIV 0 is
 // enough to name the faulting function: the last marker printed is the stage
 // that faulted, and a marker with no following stage means that stage hung.
-// Inside a stage, TracePoint(id, detail) marks single statements. Its id is
-// "stage * 100 + step", so grep "tp 402" in this file lands on the exact line,
-// and it prints the calling AIV (only the first kDebugAivCount cores print, see
-// below), so a hang in a per-core loop also names the core and the loop index
-// that never came back. Keep the added points few and terse: kernel printf has
-// a small per-core buffer and the last line printed is what identifies the
-// fault on a trap.
+// Keep the added points few and terse: kernel printf has a small per-core
+// buffer and the last line printed is what identifies the fault on a trap.
 // Compile with -DDEEPEP_LAYERED_DEBUG_LOG=0 to drop every print.
 #ifndef DEEPEP_LAYERED_DEBUG_LOG
 #define DEEPEP_LAYERED_DEBUG_LOG 1
 #endif
 
-// Only the first DEEPEP_LAYERED_DEBUG_AIVS AIVs emit TracePoints. The
+// Only the first DEEPEP_LAYERED_DEBUG_AIVS AIVs emit log lines. The
 // per-server work is owned by AIV 0..serverNum-1, so the default keeps exactly
 // the cores that drive RDMA and drops the per-slice repeats that otherwise
 // evict the earliest lines (boot/init/stage) from the small per-core buffer.
@@ -77,63 +72,6 @@ class NotifyDispatchNormalLayered
 public:
     __aicore__ inline NotifyDispatchNormalLayered() {}
 
-    // Re-print the HCCL window binding at the very end of the kernel. The
-    // per-core log buffer is a ring and the stop markers evict the init-time
-    // snapshot before a trap is dumped, so these lines (the newest ones) are
-    // what survive when a cross-device copy faults. Every address is computed,
-    // never dereferenced: reading a bad peer window here would reproduce the
-    // MTE fault this dump is meant to explain.
-    __aicore__ inline void DumpEndState()
-    {
-#if DEEPEP_LAYERED_DEBUG_LOG && !defined(__DAV_C310__)
-        const uint32_t rps = info_.ranksPerServer;
-        uint32_t peerServer = 0U;
-        uint32_t peerRank = info_.epRankId;
-        if (rps != 0U && info_.serverNum != 0U) {
-            peerServer = (info_.epRankId / rps + 1U) % info_.serverNum;
-            peerRank = peerServer * rps + info_.rankInServer;
-        }
-        const uint64_t selfIn = reinterpret_cast<uint64_t>(comm_.WindowIn(info_.epRankId));
-        const uint64_t selfOut = reinterpret_cast<uint64_t>(comm_.WindowOut(info_.epRankId));
-        const uint64_t peerIn = reinterpret_cast<uint64_t>(comm_.WindowIn(peerRank));
-        const uint64_t peerOut = reinterpret_cast<uint64_t>(comm_.WindowOut(peerRank));
-        // Exact cross-node destinations the data plane wrote: the stage-6
-        // count-control lane towards the next server and the stage-13 base-ack
-        // lane towards it. `in`+off must reproduce the [ln] ctl dst= seen in
-        // stage 6, and `pin`+ack must reproduce the [ln] ack dst= of stage 13.
-        const uint64_t ctlDst = peerIn + ControlLaneOffset(layout_, info_.epWorldSize, info_.epRankId, peerServer);
-        const uint64_t ackDst = peerIn + BaseAckLaneOffset(layout_, info_.epWorldSize, peerRank, sourceServer_);
-        uint64_t ctx = 0U;
-        uint64_t aiRmaSize = 0U;
-        uint64_t aiRmaInfo = 0U;
-        uint32_t ctxDim = 0U;
-        comm_.LoadContextDesc(ctx, ctxDim, aiRmaSize, aiRmaInfo);
-        // Which peer the AIVs actually wrote to is decided by the target loop,
-        // and the faulting target may be owned by an AIV that does not print
-        // (only the first kDebugAivCount do). AIV 0 therefore lists the window
-        // of every proxy rank once, capped so one bad run cannot flood the ring.
-        if (GetBlockIdx() == 0U) {
-            uint32_t shown = 0U;
-            for (uint32_t target = 0U; target < info_.serverNum && shown < 8U; ++target, ++shown) {
-                const uint32_t rank = target * rps + info_.rankInServer;
-                LAYERED_LOG("[ln] end win t=%u r=%u in=%x out=%x\n", target, rank,
-                            static_cast<uint32_t>(reinterpret_cast<uint64_t>(comm_.WindowIn(rank))),
-                            static_cast<uint32_t>(reinterpret_cast<uint64_t>(comm_.WindowOut(rank))));
-            }
-        }
-        LAYERED_LOG("[ln] end aiv=%u rank=%u winB=%u rps=%u srv=%u\n", GetBlockIdx(), info_.epRankId,
-                    static_cast<uint32_t>(comm_.WinSizeBytes()), rps, info_.serverNum);
-        LAYERED_LOG("[ln] end ctx=%x dim=%u aiRmaSz=%u aiRma=%x\n", static_cast<uint32_t>(ctx), ctxDim,
-                    static_cast<uint32_t>(aiRmaSize), static_cast<uint32_t>(aiRmaInfo));
-        LAYERED_LOG("[ln] end self in=%x out=%x\n", static_cast<uint32_t>(selfIn),
-                    static_cast<uint32_t>(selfOut));
-        LAYERED_LOG("[ln] end peer r=%u in=%x out=%x\n", peerRank, static_cast<uint32_t>(peerIn),
-                    static_cast<uint32_t>(peerOut));
-        LAYERED_LOG("[ln] end dst ctl=%x ack=%x st=%u/%u\n", static_cast<uint32_t>(ctlDst),
-                    static_cast<uint32_t>(ackDst), static_cast<uint32_t>(layout_.controlStride),
-                    static_cast<uint32_t>(layout_.baseAckStride));
-#endif
-    }
 
     // Print the stage id from AIV 0, drain every pipeline of this core and then
     // converge all cores. Called before each stage, so the marker printed last
@@ -152,29 +90,6 @@ public:
         SyncAll<true>();
     }
 
-    // Fine-grained marker for statements *inside* a stage. Unlike
-    // StageBoundary it does not synchronise cores, so it can be dropped
-    // anywhere, and it prints from the first kDebugAivCount AIVs that reach it:
-    // the last line in the device log then names the exact statement that
-    // faulted (507035) or hung, plus the core and loop index when `detail`
-    // carries one.
-    // The id encodes "stage * 100 + step": grep "tp 402" finds the call site.
-    __aicore__ inline void TracePoint(uint32_t point, uint32_t detail)
-    {
-#if DEEPEP_LAYERED_DEBUG_LOG
-        if (static_cast<uint32_t>(GetBlockIdx()) >= kDebugAivCount) {
-            return;
-        }
-        // Drain this core's pipelines so the marker is ordered after the
-        // memory traffic that precedes it and before the one that follows.
-        PipeBarrier<PIPE_ALL>();
-        LAYERED_LOG("[ln] tp %u aiv %u v %u\n", point, static_cast<uint32_t>(GetBlockIdx()), detail);
-        PipeBarrier<PIPE_ALL>();
-#else
-        (void)point;
-        (void)detail;
-#endif
-    }
 
     __aicore__ inline void Init(GM_ADDR roceContext, GM_ADDR topkIdx, GM_ADDR layeredPlan, GM_ADDR recvTokensPerExpert,
                                 GM_ADDR expertTotalCount, GM_ADDR workspace, const CamMoeLayeredInfo &info,
@@ -199,14 +114,12 @@ public:
         packetPrefixUb_ = &packetPrefixUb;
         memberPrefixUb_ = &memberPrefixUb;
         expertPrefixUb_ = &expertPrefixUb;
-        TracePoint(101U, info.epRankId);
         localExperts_ = info_.moeExpertNum / info_.epWorldSize;
         expertsPerServer_ = info_.moeExpertNum / info_.serverNum;
         sourceServer_ = info_.epRankId / info_.ranksPerServer;
         comm_.Init(info_.epRankId, roceContext, hcommUb, info_.isHybridDeployment != 0U);
         // 101 -> 102 brackets CommAdapter::Init, i.e. the GetHcclContext /
         // aiRMAInfo binding that the 910_93 path now relies on.
-        TracePoint(102U, info.epRankId);
         layout_ = CamMoeLayered::MakeWindowLayout(
             info_.moeExpertNum, info_.epWorldSize, info_.ranksPerServer, info_.serverNum, info_.physicalRounds,
             info_.slotsPerServer, info_.recordStride, info_.partialStride, info_.k, info_.isHybridDeployment != 0U);
@@ -283,7 +196,6 @@ public:
             LAYERED_LOG("[ln] ctx qptab=%x qpnum=%u\n", static_cast<uint32_t>(qpInfo), qpNum);
         }
 #endif
-        TracePoint(103U, info.epRankId);
     }
 
     __aicore__ inline void Process()
@@ -424,7 +336,6 @@ private:
         const uint32_t dataSize = dataEnd - dataBegin;
         const uint32_t begin = dataBegin + static_cast<uint32_t>(static_cast<uint64_t>(dataSize) * aiv / aivNum);
         const uint32_t end = dataBegin + static_cast<uint32_t>(static_cast<uint64_t>(dataSize) * (aiv + 1U) / aivNum);
-        TracePoint(201U, begin);
 
         // Clear all ordinary plan metadata except packetSlot, whose sentinel
         // value is INVALID_SLOT rather than zero.
@@ -435,7 +346,6 @@ private:
             const uint32_t zeroBegin = begin > packetSlotEnd ? begin : packetSlotEnd;
             FillPlanRange(zeroBegin, end, 0);
         }
-        TracePoint(202U, end);
 
         // Initialize each AIV's private reduction slices before route building.
         ZeroWorkspaceRange(workspace_ + CountSlice(aiv), countSlicePadded_);
@@ -452,7 +362,6 @@ private:
         const uint32_t packetBegin = static_cast<uint32_t>(packetSlotElements * aiv / aivNum);
         const uint32_t packetEnd = static_cast<uint32_t>(packetSlotElements * (aiv + 1U) / aivNum);
         FillPlanRange(packetSlotBegin + packetBegin, packetSlotBegin + packetEnd, INVALID_SLOT);
-        TracePoint(203U, packetEnd);
     }
 
     __aicore__ inline void ReduceWorkspaceRange(uint32_t dstOffset, uint32_t srcOffset, uint32_t elements,
@@ -554,7 +463,6 @@ private:
         h->reserved[3] = 0U;
         StoreInt32(total_, 0);
         cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(h), sizeof(PlanHeader));
-        TracePoint(301U, static_cast<uint32_t>(info_.planElements));
     }
 
     __aicore__ inline void BuildLocalRoutePlanParallel()
@@ -578,11 +486,7 @@ private:
                         descStride, memberScratch, packetSlotScratch);
         }
 #endif
-        TracePoint(401U, begin);
         for (uint32_t token = begin; token < end; ++token) {
-            if ((token & 63U) == 0U) {
-                TracePoint(402U, token);
-            }
             for (uint32_t target = 0U; target < info_.serverNum; ++target) {
                 const uint32_t desc = descScratch + target * descStride;
                 initUb_->SetValue(desc, static_cast<int32_t>(token));
@@ -635,14 +539,12 @@ private:
             CopyUbToPlan(info_.packetSlotOffset + token * info_.serverNum, *initUb_, info_.serverNum * sizeof(int32_t),
                          packetSlotScratch);
         }
-        TracePoint(403U, end);
         cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(counts),
                           static_cast<uint64_t>(countSlicePadded_) * sizeof(int32_t));
         cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(packets),
                           static_cast<uint64_t>(packetSlicePadded_) * sizeof(int32_t));
         cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(memberCounts),
                           static_cast<uint64_t>(memberCountSlicePadded_) * sizeof(int32_t));
-        TracePoint(404U, 0U);
     }
 
     __aicore__ inline void ReduceLocalCounts()
@@ -677,7 +579,6 @@ private:
         // 本 rank 发给各目标 expert 的 member 总数
         ReduceWorkspaceRange(info_.expertCountOffset + expertBegin, expertBegin, expertEnd - expertBegin, 0U,
                              countSlicePadded_);
-        TracePoint(501U, expertEnd);
         const uint32_t begin = info_.bs * aiv / n;
         const uint32_t end = info_.bs * (aiv + 1U) / n;
         if (begin == end) {
@@ -690,7 +591,6 @@ private:
                     static_cast<uint64_t>(n) * (countSlicePadded_ + packetSlicePadded_), memberCountSlicePadded_, aiv);
         BuildPrefix(*expertPrefixUb_, expertElements, 0U, countSlicePadded_, aiv);
         SyncFunc<HardEvent::V_S>();
-        TracePoint(502U, 0U);
 #if DEEPEP_LAYERED_DEBUG_LOG
         if (aiv == 0U) {
             LAYERED_LOG("[ln] reduce pkt=%u exp=%u tok=%u..%u aiv=%u cslice=%u\n", packetElements, expertElements,
@@ -699,9 +599,6 @@ private:
 #endif
 
         for (uint32_t token = begin; token < end; ++token) {
-            if ((token & 63U) == 0U) {
-                TracePoint(503U, token);
-            }
             for (uint32_t target = 0; target < info_.serverNum; ++target) {
                 const uint32_t packet = target * info_.slotsPerServer + token;
                 CopyPlanToUb(info_.packetDescOffset + packet * PacketElements(), *initUb_, sizeof(SourcePacketDesc));
@@ -738,7 +635,6 @@ private:
                 CopyUbToPlan(memberOffset, *initUb_, memberBytes);
             }
         }
-        TracePoint(504U, 0U);
     }
 
     __aicore__ inline void PlanOutboundPayloads()
@@ -778,7 +674,6 @@ private:
                 StorePlanValue(p.outboundTotalBytes + 1U, static_cast<int32_t>(total >> 32U));  // 记录总发送量
             }
         }
-        TracePoint(601U, info_.serverNum);
     }
 
     __aicore__ inline bool Wait(__gm__ uint64_t *f, uint64_t expected)
@@ -885,21 +780,18 @@ private:
             cacheWriteThrough((__gm__ uint8_t *)flag, sizeof(uint64_t));
 
             // 发送给同号卡
-            TracePoint(701U, target);
             const uint32_t proxyRank = target * info_.ranksPerServer + info_.rankInServer;
             // 700 -> 703 brackets the peer address resolution. A3 only needs
             // the remote virtual address for the WQE here (the payload goes out
             // through PostRdmaSend as an RDMA write); a zero address means HCCL
             // did not map the peer window, which 700/703 still distinguishes
             // from a failed WQE post (705).
-            TracePoint(700U, proxyRank);
             auto *in = (__gm__ uint8_t *)comm_.WindowIn(proxyRank);
             // 目的位置
             auto *dst = in + off;
             auto *remoteFlag = (__gm__ uint64_t *)(in + flagOff);
             // Split the payload and flag submissions so a stall in either WQE
             // names itself instead of both collapsing into a missing 702.
-            TracePoint(703U, proxyRank);
 #if DEEPEP_LAYERED_DEBUG_LOG
             if (static_cast<uint32_t>(GetBlockIdx()) < kDebugAivCount) {
                 // Pointer-only view: no dereference, so it survives even when the
@@ -977,19 +869,14 @@ private:
                 if (!comm_.PostRdmaSend(payload, dst, proxyRank, layout_.controlStride, *doorbell_, *head_)) {
                     // aiRMAInfo 未发布（rdmaInfo_==null）时 WQE 无法下发；打点 705
                     // 与 704 区分“提交失败”和“提交后对端未就绪”。
-                    TracePoint(705U, proxyRank);
                 }
             }
-            TracePoint(704U, target);
             if (proxyRank == info_.epRankId) {
                 CopyWindowFlag(remoteFlag, *flag);
             } else {
-                if (!comm_.PostReadyFlag((GM_ADDR)flag, (GM_ADDR)remoteFlag, proxyRank, *doorbell_, *head_)) {
-                    TracePoint(706U, proxyRank);
-                }
+                comm_.PostReadyFlag((GM_ADDR)flag, (GM_ADDR)remoteFlag, proxyRank, *doorbell_, *head_);
             }
         }
-        TracePoint(702U, 0U);
     }
 
     __aicore__ inline void AggregateServerCounts()
@@ -1007,13 +894,11 @@ private:
             const uint32_t source = proxyInServer + sourceServer * info_.ranksPerServer;
             // 等待源rank的flag
             const uint64_t flag = ControlFlagOffset(layout_, info_.epWorldSize, source, sourceServer_);
-            TracePoint(801U, sourceServer);
             Wait((__gm__ uint64_t *)(in + flag), ComposeFlag(info_.epoch, Phase::CONTROL_COUNT_READY));
             cacheReadInvalidate(in + ControlLaneOffset(layout_, info_.epWorldSize, source, sourceServer_),
                                 layout_.controlStride);
         }
         SyncAll<true>();
-        TracePoint(802U, 0U);
 
         // 按照本地rank分核
         for (uint32_t ownerInServer = ownerBegin; ownerInServer < ownerEnd; ++ownerInServer) {
@@ -1039,7 +924,6 @@ private:
             auto *ownerWindow = (__gm__ uint8_t *)comm_.WindowIn(owner);  // 本地其他rank的接收缓冲区
             const uint32_t blockBytes = 32U;
             const uint32_t blockCount = static_cast<uint32_t>(layout_.proxyAggregateStride / blockBytes);
-            TracePoint(803U, ownerInServer);
             for (uint32_t block = 0; block < blockCount;) {
                 const uint32_t blockNum = min(kAggregateCopyTileBytes / blockBytes, blockCount - block);
                 const uint32_t byteOffset = block * blockBytes;
@@ -1064,7 +948,6 @@ private:
             auto *flag = (__gm__ uint64_t *)(ownerWindow + ProxyAggregateFlagOffset(layout_, proxyInServer));
             CopyWindowFlag(flag, ComposeFlag(info_.epoch, Phase::SERVER_FANOUT_DONE));
         }
-        TracePoint(804U, 0U);
     }
 
     __aicore__ inline void ApplyProxyAggregatesToOwner()
@@ -1076,11 +959,9 @@ private:
         // 等待所有 proxy 发来的 aggregate
         for (uint32_t proxy = aiv; proxy < info_.ranksPerServer; proxy += aivNum) {
             auto *flag = (__gm__ uint64_t *)(own + ProxyAggregateFlagOffset(layout_, proxy));
-            TracePoint(901U, proxy);
             Wait(flag, ComposeFlag(info_.epoch, Phase::SERVER_FANOUT_DONE));
         }
         SyncAll<true>();
-        TracePoint(902U, 0U);
 
         if (aiv == 0U) {
             for (uint32_t proxy = 0U; proxy < info_.ranksPerServer; ++proxy) {
@@ -1089,7 +970,6 @@ private:
             uint32_t ownerRows = 0U;
             int32_t physicalOffset = 0;
             const uint32_t alignment = info_.expertAlignment == 0U ? 1U : info_.expertAlignment;
-            TracePoint(903U, localExperts_);
             for (uint32_t local = 0U; local < localExperts_; ++local) {
                 int32_t running = 0;
                 for (uint32_t sourceServer = 0U; sourceServer < info_.serverNum; ++sourceServer) {
@@ -1123,7 +1003,6 @@ private:
             cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(recv_),
                               static_cast<uint64_t>(localExperts_) * sizeof(int32_t));
         }
-        TracePoint(904U, 0U);
     }
 
     __aicore__ inline void FanoutBaseAckSlicesToProxies()
@@ -1140,14 +1019,12 @@ private:
         for (uint32_t proxyInServer = proxyBegin; proxyInServer < proxyEnd; ++proxyInServer) {
             const uint32_t proxy = sourceServer_ * info_.ranksPerServer + proxyInServer;
             auto *proxyWindow = (__gm__ uint8_t *)comm_.WindowIn(proxy);
-            TracePoint(1001U, proxyInServer);
             CopyWindowBytes(out + BaseAckStageOffset(layout_, proxyInServer, 0U),
                             proxyWindow + BaseAckFanoutOwnerOffset(layout_, info_.rankInServer),
                             layout_.baseAckStageProxyStride);
             CopyWindowFlag((__gm__ uint64_t *)(proxyWindow + BaseAckFanoutFlagOffset(layout_, info_.rankInServer)),
                            ComposeFlag(info_.epoch, Phase::SERVER_FANOUT_DONE));
         }
-        TracePoint(1002U, 0U);
     }
 
     __aicore__ inline void WaitAllBaseAckSlices()
@@ -1156,11 +1033,9 @@ private:
         const uint32_t aiv = GetBlockIdx();
         const uint32_t aivNum = info_.aivNum == 0U ? 1U : info_.aivNum;
         for (uint32_t owner = aiv; owner < info_.ranksPerServer; owner += aivNum) {
-            TracePoint(1101U, owner);
             Wait((__gm__ uint64_t *)(own + BaseAckFanoutFlagOffset(layout_, owner)),
                  ComposeFlag(info_.epoch, Phase::SERVER_FANOUT_DONE));
         }
-        TracePoint(1102U, 0U);
     }
 
     __aicore__ inline void AssembleBaseAcksAtProxies()
@@ -1177,7 +1052,6 @@ private:
                                         << 32U);  // 本rank的总发送量
         for (uint32_t sourceServer = aiv; sourceServer < info_.serverNum; sourceServer += aivNum) {
             const uint32_t sourceRank = sourceServer * info_.ranksPerServer + info_.rankInServer;
-            TracePoint(1201U, sourceServer);
             // ack[server][rank]
             auto *ack = out + BaseAckLaneOffset(layout_, info_.epWorldSize, sourceRank, sourceServer_);
             uint32_t serverMaxRows = 0U;  // 计算最大行
@@ -1241,7 +1115,6 @@ private:
                                     sizeof(int32_t));  // 将每个本地rank专家计算的 BaseAckStage 拷到这里
             }
         }
-        TracePoint(1202U, 0U);
     }
 
     __aicore__ inline void PublishBaseAcksFromProxies()
@@ -1255,11 +1128,9 @@ private:
             // 1300 -> 1301 brackets the peer-window lookup (see 700 in stage 6);
             // 1303 marks the copy done and separates it from the flag that
             // follows, so the last marker names which of the three faulted.
-            TracePoint(1300U, source);
             auto *sin = (__gm__ uint8_t *)comm_.WindowIn(source);
             // [ownerInServer][localExpert]
             auto *dst = sin + BaseAckLaneOffset(layout_, info_.epWorldSize, source, sourceServer_);
-            TracePoint(1301U, sourceServer);
 #if DEEPEP_LAYERED_DEBUG_LOG
             if (static_cast<uint32_t>(GetBlockIdx()) < kDebugAivCount) {
                 LAYERED_LOG("[ln] ack src=%u in=%x ack=%x dst=%x st=%u\n", source,
@@ -1279,10 +1150,8 @@ private:
             } else {
                 if (!comm_.PostRdmaSend(ack, dst, source, layout_.baseAckStride, *doorbell_, *head_)) {
                     // 见 705：区分 aiRMAInfo 缺失导致的提交失败。
-                    TracePoint(1304U, source);
                 }
             }
-            TracePoint(1303U, sourceServer);
             auto *flag =
                 (__gm__ uint64_t *)(out + BaseAckFlagOffset(layout_, info_.epWorldSize, source, sourceServer_));
             *flag = ComposeFlag(info_.epoch, Phase::CONTROL_BASE_READY);
@@ -1294,12 +1163,9 @@ private:
             if (source == info_.epRankId) {
                 CopyWindowFlag(remoteFlag, *flag);
             } else {
-                if (!comm_.PostReadyFlag((GM_ADDR)flag, (GM_ADDR)remoteFlag, source, *doorbell_, *head_)) {
-                    TracePoint(1305U, source);
-                }
+                comm_.PostReadyFlag((GM_ADDR)flag, (GM_ADDR)remoteFlag, source, *doorbell_, *head_);
             }
         }
-        TracePoint(1302U, 0U);
     }
     __aicore__ inline void ApplyAllReturnedRowBases()
     {
@@ -1313,14 +1179,12 @@ private:
             }
             total_[0] = total;
             cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(total_), sizeof(int32_t));
-            TracePoint(1401U, static_cast<uint32_t>(total));
         }
 
         // 等待数据收齐
         uint32_t localMaxRows = 0U;
         for (uint32_t target = aiv; target < info_.serverNum; target += aivNum) {
             auto *f = (__gm__ uint64_t *)(self + BaseAckFlagOffset(layout_, info_.epWorldSize, info_.epRankId, target));
-            TracePoint(1402U, target);
             Wait(f, ComposeFlag(info_.epoch, Phase::CONTROL_BASE_READY));
             auto *ack = self + BaseAckLaneOffset(layout_, info_.epWorldSize, info_.epRankId, target);
             cacheReadInvalidate(ack, layout_.baseAckStride);
@@ -1343,7 +1207,6 @@ private:
         workspace_[MaxRowsScratch(aiv)] = static_cast<int32_t>(localMaxRows);
         cacheWriteThrough((__gm__ uint8_t *)(workspace_ + MaxRowsScratch(aiv)), sizeof(int32_t));
         SyncAll<true>();
-        TracePoint(1403U, localMaxRows);
 
         if (aiv == 0U) {
             uint32_t globalMaxRows = 0U;
@@ -1367,9 +1230,6 @@ private:
                             static_cast<uint64_t>(packetElements) * info_.k * sizeof(MemberDesc));
         // 每个AIV处理一部分packet
         for (uint32_t packet = begin; packet < end; ++packet) {
-            if ((packet & 63U) == 0U) {
-                TracePoint(1404U, packet);
-            }
             const uint32_t target = (packet / info_.slotsPerServer) % info_.serverNum;
             const uint32_t slot = packet % info_.slotsPerServer;
             const uint32_t token = slot;
@@ -1419,7 +1279,6 @@ private:
                 CopyUbToPlan(mb, *initUb_, sizeof(MemberDesc));
             }
         }
-        TracePoint(1405U, end);
     }
     __gm__ int32_t *topk_{nullptr};
     __gm__ int32_t *plan_{nullptr};
@@ -1547,20 +1406,6 @@ extern "C" __global__ __aicore__ void notify_dispatch_normal_layered(GM_ADDR roc
         PipeBarrier<PIPE_ALL>();
 #endif
         op.Process();
-#if DEEPEP_LAYERED_DEBUG_LOG
-        // 1406 is emitted by every traced AIV (unlike the block-0-only markers
-        // below), so a missing 1406 on AIV 1 means stage 14 never returned there
-        // even though the trailing [ln] end lines may still show up.
-        op.TracePoint(1406U, 0U);
-        PipeBarrier<PIPE_ALL>();
-        if (GetBlockIdx() < kDebugAivCount) {
-            op.DumpEndState();
-        }
-        if (GetBlockIdx() == 0U) {
-            LAYERED_LOG("[ln] t23 post-process\n");
-        }
-        PipeBarrier<PIPE_ALL>();
-#endif
 #if DEEPEP_LAYERED_DEBUG_LOG
         PipeBarrier<PIPE_ALL>();
         if (GetBlockIdx() == 0U) {
