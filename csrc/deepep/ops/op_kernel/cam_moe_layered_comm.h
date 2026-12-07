@@ -14,15 +14,6 @@ namespace CamMoeLayered {
 
 using namespace AscendC;
 
-// Cross-node SQ credit trace. Every >=512B post from AIV0/1 prints one
-// "[ln] sq" line; in dispatch that is hundreds of lines per rank and it pushes
-// the stage markers (s3/s4/drain/stall/drained) out of the small per-core
-// printf ring buffer, which is why a stuck dispatch looked silent. Off by
-// default: "[ln] sqtimeout" still names a stalled QP when the wait gives up.
-#ifndef DEEPEP_LAYERED_TX_VERBOSE
-#define DEEPEP_LAYERED_TX_VERBOSE 0
-#endif
-
 // 910_93 uses the same data plane as A5: tiling declares AlltoAll with
 // AIV_ENGINE and aclnn selects the MTE server, so HCCL builds the AIV engine
 // context and publishes the AiRMA QP/SQ/mem-key table in
@@ -156,32 +147,6 @@ public:
                                           static_cast<uint64_t>(dstRank) * qpNum * rdmaInfo_->sizeOfAiRMAWQ);
         auto *headAddr = (__gm__ uint32_t *)qp->headAddr;
         auto *tailAddr = (__gm__ uint32_t *)qp->tailAddr;
-        // Debug: dump the QP descriptor targets so a faulting AIV (named by its
-        // [ln] line) shows exactly which GM addresses PostRdmaSend dereferences.
-        // raddr/rkey come from the AiRMA REMOTE_INPUT mem detail; dva is the
-        // address the WQE actually writes (caller's windowIn). Comparing dva
-        // with raddr tells whether the RDMA target matches the registered window.
-        // Guarded to AIV 0..15 and to the first post on each QP: the descriptor
-        // only needs to be seen once per destination, and printing it on every
-        // post floods the per-core ring until the stage markers are lost.
-        if (GetBlockIdx() < 16U && *(__gm__ uint32_t *)headAddr == 0U) {
-            auto *dbgRemoteMem = (__gm__ HcclAiRMAMemInfo *)(rdmaInfo_->memPtr +
-                                                             static_cast<uint64_t>(dstRank) * rdmaInfo_->sizeOfAiRMAMem);
-            auto *dbgRemoteKey =
-                (__gm__ MemDetails1 *)(dbgRemoteMem->memDetailPtr +
-                                       dbgRemoteMem->sizeOfMemDetails *
-                                           static_cast<uint32_t>(HcclAiRMAMemType::REMOTE_INPUT));
-            const uint64_t dva = reinterpret_cast<uint64_t>(dst);
-            printf("[ln] qpa aiv=%u dst=%u dva=%x.%x rkey=%u raddr=%x.%x rsz=%x.%x head=%x tail=%x buf=%x db=%x\n",
-                   static_cast<uint32_t>(GetBlockIdx()), dstRank,
-                   static_cast<uint32_t>(dva >> 32U), static_cast<uint32_t>(dva),
-                   dbgRemoteKey->key,
-                   static_cast<uint32_t>(dbgRemoteKey->addr >> 32U), static_cast<uint32_t>(dbgRemoteKey->addr),
-                   static_cast<uint32_t>(dbgRemoteKey->size >> 32U), static_cast<uint32_t>(dbgRemoteKey->size),
-                   static_cast<uint32_t>(reinterpret_cast<uint64_t>(headAddr)),
-                   static_cast<uint32_t>(reinterpret_cast<uint64_t>(tailAddr)),
-                   static_cast<uint32_t>(qp->bufAddr), static_cast<uint32_t>(qp->dbAddr));
-        }
         cacheWriteThrough((__gm__ uint8_t *)headAddr, sizeof(uint64_t));
         uint64_t head = *headAddr;
         const uint64_t start = AscendC::GetSystemCycle();
@@ -192,23 +157,9 @@ public:
                 break;
             }
             if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) {
-                // The caller only gets false, so name the stalled QP here. This
-                // is the last line the core prints before the caller gives up,
-                // which is what makes it survive the per-core ring buffer.
-                printf("[ln] sqtimeout aiv=%u dst=%u head=%x tail=%x depth=%x bytes=%u\n",
-                       static_cast<uint32_t>(GetBlockIdx()), dstRank, static_cast<uint32_t>(head),
-                       static_cast<uint32_t>(*tailAddr), static_cast<uint32_t>(qp->depth), bytes);
                 return false;
             }
             AscendC::GetSystemCycle();
-        }
-        // Debug: this line is reached only after the SQ entry wait returned, so
-        // a large dispatch post with a "[ln] qpa" line but no matching "[ln] sq"
-        // line was blocked waiting for SQ credits (the NIC stopped consuming).
-        if (DEEPEP_LAYERED_TX_VERBOSE && GetBlockIdx() < 2U && bytes >= 512U) {
-            printf("[ln] sq aiv=%u dst=%u head=%x tail=%x depth=%x bytes=%u\n",
-                   static_cast<uint32_t>(GetBlockIdx()), dstRank, static_cast<uint32_t>(head),
-                   static_cast<uint32_t>(*tailAddr), static_cast<uint32_t>(qp->depth), bytes);
         }
         auto *wqe = (__gm__ uint8_t *)(qp->bufAddr + qp->wqeSize * (head % qp->depth));
         const uint64_t ownBit = (head >> 15U) & 1U;
@@ -472,12 +423,6 @@ public:
             // already moved past it.
             if (static_cast<int32_t>(*tail - submitted) >= 0) return true;
             if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) {
-                // Silent by design until now: a stalled QP only surfaced as the
-                // caller's 30-50s hang. Name the submission/completion counters
-                // so the gap (head - tail) shows how many WQEs never completed.
-                printf("[ln] draintimeout aiv=%u rank=%u dst=%u h=%x t=%x d=%x\n",
-                       static_cast<uint32_t>(GetBlockIdx()), rankId_, dstRank, static_cast<uint32_t>(submitted),
-                       static_cast<uint32_t>(*tail), static_cast<uint32_t>(qp->depth));
                 return false;
             }
         }

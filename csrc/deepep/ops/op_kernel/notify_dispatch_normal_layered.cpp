@@ -49,15 +49,6 @@ static_assert(CACHE_LINE_ISOLATION_BYTES % AscendC::CACHE_LINE_SIZE == 0U,
 #define DEEPEP_LAYERED_DEBUG_LOG 1
 #endif
 
-// Only the first DEEPEP_LAYERED_DEBUG_AIVS AIVs emit log lines. The
-// per-server work is owned by AIV 0..serverNum-1, so the default keeps exactly
-// the cores that drive RDMA and drops the per-slice repeats that otherwise
-// evict the earliest lines (boot/init/stage) from the small per-core buffer.
-// Build with -DDEEPEP_LAYERED_DEBUG_AIVS=<aivNum> to trace every core again.
-#ifndef DEEPEP_LAYERED_DEBUG_AIVS
-#define DEEPEP_LAYERED_DEBUG_AIVS 16U
-#endif
-constexpr uint32_t kDebugAivCount = DEEPEP_LAYERED_DEBUG_AIVS;
 
 #if DEEPEP_LAYERED_DEBUG_LOG
 #define LAYERED_LOG(...) printf(__VA_ARGS__)
@@ -128,74 +119,6 @@ public:
         countSlicePadded_ = AlignWorkspaceElements(countSlice_);
         packetSlicePadded_ = AlignWorkspaceElements(packetSlice_);
         memberCountSlicePadded_ = packetSlicePadded_;
-#if DEEPEP_LAYERED_DEBUG_LOG
-        if (GetBlockIdx() == 0U) {
-            // Split into short lines: kernel printf has a per-call argument
-            // limit and a small per-core log buffer, so keep each call compact.
-            LAYERED_LOG("[ln] init rank=%u/%u inSrv=%u srv=%u rps=%u ex=%u\n", info_.epRankId, info_.epWorldSize,
-                        info_.rankInServer, info_.serverNum, info_.ranksPerServer, info_.moeExpertNum);
-            LAYERED_LOG("[ln] init aiv=%u bs=%u maxBs=%u slots=%u k=%u h=%u\n", info_.aivNum, info_.bs, info_.maxBs,
-                        info_.slotsPerServer, info_.k, info_.h);
-            // Low 32 bits of every pointer are enough to compare against
-            // tensor.data_ptr() on the host and to spot swapped outputs.
-            LAYERED_LOG("[ln] init gm roce=%x topk=%x recv=%x plan=%x\n",
-                        static_cast<uint32_t>(reinterpret_cast<uint64_t>(roceContext)),
-                        static_cast<uint32_t>(reinterpret_cast<uint64_t>(topkIdx)),
-                        static_cast<uint32_t>(reinterpret_cast<uint64_t>(recv_)),
-                        static_cast<uint32_t>(reinterpret_cast<uint64_t>(plan_)));
-            LAYERED_LOG("[ln] init gm total=%x ws=%x planElems=%u rnd=%u\n",
-                        static_cast<uint32_t>(reinterpret_cast<uint64_t>(total_)),
-                        static_cast<uint32_t>(reinterpret_cast<uint64_t>(workspace_)), info_.planElements,
-                        info_.physicalRounds);
-            LAYERED_LOG("[ln] init off cnt=%u mcnt=%u slot=%u exp=%u leoff=%u lecnt=%u\n", info_.packetCountOffset,
-                        info_.dispatchMemberCountOffset, info_.packetSlotOffset, info_.expertCountOffset,
-                        info_.localExpertOffset, info_.localExpertCountOffset);
-            // HCCL context / AiRMA binding, printed first because every later
-            // snapshot dereferences the same context: ctx=0 means
-            // GetHcclContext returned nothing, dim=0 with ctx!=0 means HCCL
-            // filled a different context struct, and infoSz=0 means the AiRMA
-            // section was never built for this domain.
-            uint64_t ctxRaw = 0U;
-            uint32_t ctxDim = 0U;
-            uint64_t infoSize = 0U;
-            uint64_t infoRaw = 0U;
-            comm_.LoadContextDesc(ctxRaw, ctxDim, infoSize, infoRaw);
-            LAYERED_LOG("[ln] ctx raw=%x dim=%u infoSz=%u info=%x\n", static_cast<uint32_t>(ctxRaw), ctxDim,
-                        static_cast<uint32_t>(infoSize), static_cast<uint32_t>(infoRaw));
-            // Peer window snapshot: a zero windowsIn for a cross-node rank is
-            // exactly what turns WindowIn() into the null destination that
-            // stage 6 currently writes to.
-            const uint32_t rps = info_.ranksPerServer;
-            uint32_t sameRank = info_.epRankId;
-            uint32_t peerRank = info_.epRankId;
-            uint64_t samePtr = 0U;
-            uint64_t sameWin = 0U;
-            uint64_t peerPtr = 0U;
-            uint64_t peerWin = 0U;
-            if (rps != 0U && info_.serverNum != 0U) {
-                sameRank = (info_.epRankId / rps) * rps + (info_.epRankId + 1U) % rps;
-                peerRank = ((info_.epRankId / rps + 1U) % info_.serverNum) * rps + info_.rankInServer;
-            }
-            comm_.LoadPeerWindow(sameRank, samePtr, sameWin);
-            comm_.LoadPeerWindow(peerRank, peerPtr, peerWin);
-            LAYERED_LOG("[ln] ctx sz=%u winMB=%u localIn=%x\n", comm_.RankSize(),
-                        static_cast<uint32_t>(comm_.WinSizeBytes() >> 20U),
-                        static_cast<uint32_t>(reinterpret_cast<uint64_t>(comm_.WindowIn(info_.epRankId))));
-            LAYERED_LOG("[ln] ctx same r=%u ptr=%x win=%x\n", sameRank, static_cast<uint32_t>(samePtr),
-                        static_cast<uint32_t>(sameWin));
-            LAYERED_LOG("[ln] ctx peer r=%u ptr=%x win=%x\n", peerRank, static_cast<uint32_t>(peerPtr),
-                        static_cast<uint32_t>(peerWin));
-            // QP table read by CommAdapter::Init; qptab=0 means HCCL did not
-            // publish aiRMAInfo for this domain, so every PostRdmaSend returns
-            // false and the 705/706/1304/1305 markers name the failed posts.
-            uint64_t qpInfo = 0U;
-            uint32_t qpNum = 0U;
-            uint32_t qpSize = 0U;
-            uint64_t qpAddr = 0U;
-            comm_.LoadQpDesc(info_.epRankId, qpInfo, qpNum, qpSize, qpAddr);
-            LAYERED_LOG("[ln] ctx qptab=%x qpnum=%u\n", static_cast<uint32_t>(qpInfo), qpNum);
-        }
-#endif
     }
 
     __aicore__ inline void Process()
@@ -480,12 +403,6 @@ private:
         const uint32_t memberScratch = info_.serverNum * descStride;
         const uint32_t memberScratchStride = CamMoeLayered::AlignUp(MemberElements(), kUbCopyAlignmentElements);
         const uint32_t packetSlotScratch = memberScratch + memberScratchStride;
-#if DEEPEP_LAYERED_DEBUG_LOG
-        if (aiv == 0U) {
-            LAYERED_LOG("[ln] route aiv=%u tok=%u..%u dstride=%u mscratch=%u sscratch=%u\n", aiv, begin, end,
-                        descStride, memberScratch, packetSlotScratch);
-        }
-#endif
         for (uint32_t token = begin; token < end; ++token) {
             for (uint32_t target = 0U; target < info_.serverNum; ++target) {
                 const uint32_t desc = descScratch + target * descStride;
@@ -591,12 +508,6 @@ private:
                     static_cast<uint64_t>(n) * (countSlicePadded_ + packetSlicePadded_), memberCountSlicePadded_, aiv);
         BuildPrefix(*expertPrefixUb_, expertElements, 0U, countSlicePadded_, aiv);
         SyncFunc<HardEvent::V_S>();
-#if DEEPEP_LAYERED_DEBUG_LOG
-        if (aiv == 0U) {
-            LAYERED_LOG("[ln] reduce pkt=%u exp=%u tok=%u..%u aiv=%u cslice=%u\n", packetElements, expertElements,
-                        begin, end, n, countSlicePadded_);
-        }
-#endif
 
         for (uint32_t token = begin; token < end; ++token) {
             for (uint32_t target = 0; target < info_.serverNum; ++target) {
@@ -644,9 +555,6 @@ private:
         if (GetBlockIdx() != 0U) {
             return;
         }
-#if DEEPEP_LAYERED_DEBUG_LOG
-        LAYERED_LOG("[ln] outbound srv=%u stride=%u\n", info_.serverNum, info_.recordStride);
-#endif
         cacheReadInvalidate(reinterpret_cast<__gm__ uint8_t *>(plan_ + info_.packetCountOffset),
                             static_cast<uint64_t>(info_.serverNum) * sizeof(int32_t));
         cacheReadInvalidate(reinterpret_cast<__gm__ uint8_t *>(plan_ + info_.dispatchMemberCountOffset),
@@ -792,22 +700,6 @@ private:
             auto *remoteFlag = (__gm__ uint64_t *)(in + flagOff);
             // Split the payload and flag submissions so a stall in either WQE
             // names itself instead of both collapsing into a missing 702.
-#if DEEPEP_LAYERED_DEBUG_LOG
-            if (static_cast<uint32_t>(GetBlockIdx()) < kDebugAivCount) {
-                // Pointer-only view: no dereference, so it survives even when the
-                // QP descriptor is bad, and it shows which branch is taken.
-                LAYERED_LOG("[ln] ctl self=%u proxy=%u rps=%u inSrv=%u\n", info_.epRankId, proxyRank,
-                            info_.ranksPerServer, info_.rankInServer);
-                LAYERED_LOG("[ln] ctl dst=%x src=%x bytes=%u\n",
-                            static_cast<uint32_t>(reinterpret_cast<uint64_t>(dst)),
-                            static_cast<uint32_t>(reinterpret_cast<uint64_t>(payload)), layout_.controlStride);
-                // in+off must equal dst; in and flagOff are what a bad mapping
-                // shows up in when dst itself still looks plausible.
-                LAYERED_LOG("[ln] ctl in=%x off=%x foff=%x\n",
-                            static_cast<uint32_t>(reinterpret_cast<uint64_t>(in)), static_cast<uint32_t>(off),
-                            static_cast<uint32_t>(flagOff));
-            }
-#endif
             // 同号卡的窗口地址只作为 WQE 的远端虚地址：本 rank 做本地拷贝，其余
             // 全部由网卡 RDMA write 写入（PostRdmaSend 构造 WQE + 敲 doorbell）。
             if (proxyRank == info_.epRankId) {
@@ -819,53 +711,6 @@ private:
                 SyncFunc<HardEvent::MTE3_S>();
 #endif
             } else {
-#if DEEPEP_LAYERED_DEBUG_LOG
-                if (static_cast<uint32_t>(GetBlockIdx()) < kDebugAivCount) {
-                    // Zero-dereference descriptor view first: it survives even when
-                    // the QP entry itself cannot be read.
-                    uint64_t qpInfo = 0U;
-                    uint32_t qpNum = 0U;
-                    uint32_t qpSize = 0U;
-                    uint64_t qpAddr = 0U;
-                    comm_.LoadQpDesc(proxyRank, qpInfo, qpNum, qpSize, qpAddr);
-                    LAYERED_LOG("[ln] qp dst=%u info=%x num=%u size=%u addr=%x\n", proxyRank,
-                                static_cast<uint32_t>(qpInfo), qpNum, qpSize, static_cast<uint32_t>(qpAddr));
-                    uint32_t qpHead = 0U;
-                    uint32_t qpTail = 0U;
-                    uint32_t qpDepth = 0U;
-                    comm_.LoadQpState(proxyRank, qpHead, qpTail, qpDepth);
-                    LAYERED_LOG("[ln] sq dst=%u head=%u tail=%u depth=%u\n", proxyRank, qpHead, qpTail, qpDepth);
-                    // PostRdmaSend 内部还会写 WQE(qp->bufAddr)、敲 DB(qp->dbAddr) 并读
-                    // memDetail 表取 rkey/lkey；这些指针任一非法都会在向量核上触发
-                    // 507035，所以先把它们原样打出来（不 deref）。
-                    uint64_t qpBuf = 0U;
-                    uint64_t qpDb = 0U;
-                    uint32_t qpWqeSize = 0U;
-                    uint32_t qpWqn = 0U;
-                    uint32_t qpSl = 0U;
-                    comm_.LoadQpRing(proxyRank, qpBuf, qpWqeSize, qpWqn, qpDb, qpSl);
-                    uint32_t aiRankNum = 0U;
-                    uint32_t aiCurRank = 0U;
-                    comm_.LoadInfoRank(aiRankNum, aiCurRank);
-                    LAYERED_LOG("[ln] qpr dst=%u buf=%x wqesz=%u wqn=%u db=%x sl=%u n=%u cur=%u\n", proxyRank,
-                                static_cast<uint32_t>(qpBuf), qpWqeSize, qpWqn, static_cast<uint32_t>(qpDb), qpSl,
-                                aiRankNum, aiCurRank);
-                    uint64_t memTable = 0U;
-                    uint64_t memDetail = 0U;
-                    uint32_t memStride = 0U;
-                    uint32_t memMax = 0U;
-                    comm_.LoadMemDesc(proxyRank, memTable, memStride, memMax, memDetail);
-                    LAYERED_LOG("[ln] mem dst=%u tbl=%x strd=%u max=%u det=%x\n", proxyRank,
-                                static_cast<uint32_t>(memTable), memStride, memMax,
-                                static_cast<uint32_t>(memDetail));
-                    if (memDetail != 0U) {
-                        uint32_t remoteKey = 0U;
-                        uint32_t localKey = 0U;
-                        comm_.LoadMemKeys(proxyRank, remoteKey, localKey);
-                        LAYERED_LOG("[ln] key dst=%u r=%u l=%u\n", proxyRank, remoteKey, localKey);
-                    }
-                }
-#endif
                 if (!comm_.PostRdmaSend(payload, dst, proxyRank, layout_.controlStride, *doorbell_, *head_)) {
                     // aiRMAInfo 未发布（rdmaInfo_==null）时 WQE 无法下发；打点 705
                     // 与 704 区分“提交失败”和“提交后对端未就绪”。
@@ -989,9 +834,6 @@ private:
                 ownerRows += static_cast<uint32_t>(running);
                 physicalOffset += static_cast<int32_t>(alignedRows);
             }
-#if DEEPEP_LAYERED_DEBUG_LOG
-            LAYERED_LOG("[ln] owner rows=%u phys=%d lexp=%u\n", ownerRows, physicalOffset, localExperts_);
-#endif
             for (uint32_t proxy = 0U; proxy < info_.ranksPerServer; ++proxy) {
                 *(__gm__ uint32_t *)(out + BaseAckStageOwnerRowsOffset(layout_, proxy)) = ownerRows;  // 总member数量
             }
@@ -1131,15 +973,6 @@ private:
             auto *sin = (__gm__ uint8_t *)comm_.WindowIn(source);
             // [ownerInServer][localExpert]
             auto *dst = sin + BaseAckLaneOffset(layout_, info_.epWorldSize, source, sourceServer_);
-#if DEEPEP_LAYERED_DEBUG_LOG
-            if (static_cast<uint32_t>(GetBlockIdx()) < kDebugAivCount) {
-                LAYERED_LOG("[ln] ack src=%u in=%x ack=%x dst=%x st=%u\n", source,
-                            static_cast<uint32_t>(reinterpret_cast<uint64_t>(sin)),
-                            static_cast<uint32_t>(reinterpret_cast<uint64_t>(ack)),
-                            static_cast<uint32_t>(reinterpret_cast<uint64_t>(dst)),
-                            static_cast<uint32_t>(layout_.baseAckStride));
-            }
-#endif
             // 本 rank 本地拷贝；跨 rank 由网卡 RDMA write（WQE + doorbell）。
             if (source == info_.epRankId) {
                 CopyWindowBytes(ack, dst, layout_.baseAckStride);
@@ -1318,35 +1151,11 @@ extern "C" __global__ __aicore__ void notify_dispatch_normal_layered(GM_ADDR roc
     // fault and is independent of batch/topk/expert/hidden/network. The working
     // cam_moe_dispatch_normal_layered entry orders it the same way.
     TPipe pipe;
-#if DEEPEP_LAYERED_DEBUG_LOG
-    // Fixed boot marker: proves kernel printf reaches the device log at all,
-    // independently of tiling data and of any stage/point being reached.
-    PipeBarrier<PIPE_ALL>();
-    if (GetBlockIdx() == 0U) {
-        LAYERED_LOG("[ln] boot notify_dispatch_normal_layered\n");
-    }
-    PipeBarrier<PIPE_ALL>();
-#endif
     // Must match SetTilingKey(23U) in notify_dispatch_normal_layered_tiling.cc.
     // Declaring the key here is what makes the op compiler emit the _23
     // funcEntry; without it only the default key-0 entry is generated.
     if (TILING_KEY_IS(23)) {
-#if DEEPEP_LAYERED_DEBUG_LOG
-        PipeBarrier<PIPE_ALL>();
-        if (GetBlockIdx() == 0U) {
-            LAYERED_LOG("[ln] tiling key 23 entered\n");
-        }
-        PipeBarrier<PIPE_ALL>();
-#endif
         GET_TILING_DATA_WITH_STRUCT(NotifyDispatchNormalLayeredTilingData, data, tiling);
-#if DEEPEP_LAYERED_DEBUG_LOG
-        PipeBarrier<PIPE_ALL>();
-        if (GetBlockIdx() == 0U) {
-            LAYERED_LOG("[ln] t23 data ok rank=%u world=%u aiv=%u\n", data.layered.epRankId,
-                        data.layered.epWorldSize, data.layered.aivNum);
-        }
-        PipeBarrier<PIPE_ALL>();
-#endif
 #ifdef __DAV_C310__
         TBuf hcommUb;
         pipe.InitBuffer(hcommUb, kHcommUbBytes);
@@ -1376,31 +1185,10 @@ extern "C" __global__ __aicore__ void notify_dispatch_normal_layered(GM_ADDR roc
         auto hcommTensor = aggregateCopyTensor;
 #endif
         NotifyDispatchNormalLayered op;
-#if DEEPEP_LAYERED_DEBUG_LOG
-        PipeBarrier<PIPE_ALL>();
-        if (GetBlockIdx() == 0U) {
-            LAYERED_LOG("[ln] t23 pre-init\n");
-        }
-        PipeBarrier<PIPE_ALL>();
-#endif
         op.Init(roceContext, topkIdx, layeredPlan, recvTokensPerExpert, expertTotalCount, workspace, data.layered,
                 doorbell, head, initTensor, reduceSrcTensor, reduceAccTensor, aggregateCopyTensor, hcommTensor,
                 packetPrefixTensor, memberPrefixTensor, expertPrefixTensor);
-#if DEEPEP_LAYERED_DEBUG_LOG
-        PipeBarrier<PIPE_ALL>();
-        if (GetBlockIdx() == 0U) {
-            LAYERED_LOG("[ln] t23 post-init\n");
-        }
-        PipeBarrier<PIPE_ALL>();
-#endif
         op.Process();
-#if DEEPEP_LAYERED_DEBUG_LOG
-        PipeBarrier<PIPE_ALL>();
-        if (GetBlockIdx() == 0U) {
-            LAYERED_LOG("[ln] done notify_dispatch_normal_layered\n");
-        }
-        PipeBarrier<PIPE_ALL>();
-#endif
     }
 }
 

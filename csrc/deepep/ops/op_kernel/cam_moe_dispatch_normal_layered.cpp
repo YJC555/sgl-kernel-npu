@@ -13,9 +13,8 @@ constexpr uint32_t kPeerCopyTileBytes = 16U * 1024U;
 constexpr uint32_t kMaxTopk = 16U;
 
 // Cross-node posts used to wait for SQ credits forever, which turned a single
-// stalled QP into a 30-50s deadlock with no evidence. With a bound, the wait
-// reports the QP (dst/head/tail/bytes) through "[ln] sqtimeout" and the kernel
-// continues, so the op fails with a trace instead of timing out.
+// stalled QP into a 30-50s deadlock. With a bound, the wait gives up and the
+// caller fails fast instead of timing out.
 constexpr uint64_t kCrossPostTimeoutCycles = 1ULL << 32;
 
 template <typename T>
