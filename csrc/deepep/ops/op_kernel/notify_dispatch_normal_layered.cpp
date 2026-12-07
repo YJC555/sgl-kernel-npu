@@ -80,20 +80,13 @@ public:
         PipeBarrier<PIPE_ALL>();
     }
 
-    // Print the stage id from AIV 0, drain every pipeline of this core and then
-    // converge all cores. Called before each stage, so the marker printed last
-    // identifies the stage that faulted (507035) or hung.
+    // Drain every pipeline of this core and then converge all cores. Called
+    // before each stage; the barriers are functional ordering, not logging.
     __aicore__ inline void StageBoundary(uint32_t stage)
     {
-#if DEEPEP_LAYERED_DEBUG_LOG
-        PipeBarrier<PIPE_ALL>();
-        if (GetBlockIdx() == 0U) {
-            LAYERED_LOG("[ln] stage %u\n", stage);
-        }
-        PipeBarrier<PIPE_ALL>();
-#else
         (void)stage;
-#endif
+        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_ALL>();
         SyncAll<true>();
     }
 
@@ -1213,11 +1206,19 @@ extern "C" __global__ __aicore__ void notify_dispatch_normal_layered(GM_ADDR roc
     // fault and is independent of batch/topk/expert/hidden/network. The working
     // cam_moe_dispatch_normal_layered entry orders it the same way.
     TPipe pipe;
+    // These drains used to bracket trace prints; the prints are gone but the
+    // ordering they enforced is functional, so keep the barriers without logs.
+    PipeBarrier<PIPE_ALL>();
+    PipeBarrier<PIPE_ALL>();
     // Must match SetTilingKey(23U) in notify_dispatch_normal_layered_tiling.cc.
     // Declaring the key here is what makes the op compiler emit the _23
     // funcEntry; without it only the default key-0 entry is generated.
     if (TILING_KEY_IS(23)) {
+        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_ALL>();
         GET_TILING_DATA_WITH_STRUCT(NotifyDispatchNormalLayeredTilingData, data, tiling);
+        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_ALL>();
 #ifdef __DAV_C310__
         TBuf hcommUb;
         pipe.InitBuffer(hcommUb, kHcommUbBytes);
@@ -1247,10 +1248,18 @@ extern "C" __global__ __aicore__ void notify_dispatch_normal_layered(GM_ADDR roc
         auto hcommTensor = aggregateCopyTensor;
 #endif
         NotifyDispatchNormalLayered op;
+        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_ALL>();
         op.Init(roceContext, topkIdx, layeredPlan, recvTokensPerExpert, expertTotalCount, workspace, data.layered,
                 doorbell, head, initTensor, reduceSrcTensor, reduceAccTensor, aggregateCopyTensor, hcommTensor,
                 packetPrefixTensor, memberPrefixTensor, expertPrefixTensor);
+        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_ALL>();
         op.Process();
+        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_ALL>();
         op.DrainPoint(1406U, 0U);
     }
 }
