@@ -38,13 +38,11 @@ static_assert(kExpertPrefixBytes + 2U * kServerPrefixBytes <= kReduceTileBytes);
 static_assert(CACHE_LINE_ISOLATION_BYTES % AscendC::CACHE_LINE_SIZE == 0U,
               "Aggregate owner slices must isolate Ascend C cache lines");
 
-// Debug tracing. The kernel is AIV-only and every stage is separated by a
+// Stage tracing. The kernel is AIV-only and every stage is separated by a
 // cross-core sync, so one compact marker per stage printed from AIV 0 is
 // enough to name the faulting function: the last marker printed is the stage
 // that faulted, and a marker with no following stage means that stage hung.
-// Keep the added points few and terse: kernel printf has a small per-core
-// buffer and the last line printed is what identifies the fault on a trap.
-// Compile with -DDEEPEP_LAYERED_DEBUG_LOG=0 to drop every print.
+// Compile with -DDEEPEP_LAYERED_DEBUG_LOG=0 to drop the print.
 #ifndef DEEPEP_LAYERED_DEBUG_LOG
 #define DEEPEP_LAYERED_DEBUG_LOG 1
 #endif
@@ -109,8 +107,8 @@ public:
         expertsPerServer_ = info_.moeExpertNum / info_.serverNum;
         sourceServer_ = info_.epRankId / info_.ranksPerServer;
         comm_.Init(info_.epRankId, roceContext, hcommUb, info_.isHybridDeployment != 0U);
-        // 101 -> 102 brackets CommAdapter::Init, i.e. the GetHcclContext /
-        // aiRMAInfo binding that the 910_93 path now relies on.
+        // CommAdapter::Init binds the HCCL AIV engine context
+        // (GetHcclContext / aiRMAInfo) that the 910_93 path relies on.
         layout_ = CamMoeLayered::MakeWindowLayout(
             info_.moeExpertNum, info_.epWorldSize, info_.ranksPerServer, info_.serverNum, info_.physicalRounds,
             info_.slotsPerServer, info_.recordStride, info_.partialStride, info_.k, info_.isHybridDeployment != 0U);
@@ -689,31 +687,26 @@ private:
 
             // 发送给同号卡
             const uint32_t proxyRank = target * info_.ranksPerServer + info_.rankInServer;
-            // 700 -> 703 brackets the peer address resolution. A3 only needs
-            // the remote virtual address for the WQE here (the payload goes out
-            // through PostRdmaSend as an RDMA write); a zero address means HCCL
-            // did not map the peer window, which 700/703 still distinguishes
-            // from a failed WQE post (705).
+            // A3 only needs the remote virtual address for the WQE here (the
+            // payload goes out through PostRdmaSend as an RDMA write); a zero
+            // address means HCCL did not map the peer window.
             auto *in = (__gm__ uint8_t *)comm_.WindowIn(proxyRank);
             // 目的位置
             auto *dst = in + off;
             auto *remoteFlag = (__gm__ uint64_t *)(in + flagOff);
-            // Split the payload and flag submissions so a stall in either WQE
-            // names itself instead of both collapsing into a missing 702.
             // 同号卡的窗口地址只作为 WQE 的远端虚地址：本 rank 做本地拷贝，其余
             // 全部由网卡 RDMA write 写入（PostRdmaSend 构造 WQE + 敲 doorbell）。
             if (proxyRank == info_.epRankId) {
                 CopyWindowBytes(payload, dst, layout_.controlStride);
 #if DEEPEP_LAYERED_DEBUG_LOG
                 // Drain MTE3 here so a bad peer destination traps inside this
-                // iteration (between markers 703 and 704) instead of being
-                // reported at kernel exit as a bare cross-device MTE error.
+                // iteration instead of being reported at kernel exit as a bare
+                // cross-device MTE error.
                 SyncFunc<HardEvent::MTE3_S>();
 #endif
             } else {
                 if (!comm_.PostRdmaSend(payload, dst, proxyRank, layout_.controlStride, *doorbell_, *head_)) {
-                    // aiRMAInfo 未发布（rdmaInfo_==null）时 WQE 无法下发；打点 705
-                    // 与 704 区分“提交失败”和“提交后对端未就绪”。
+                    // aiRMAInfo 未发布（rdmaInfo_==null）时 WQE 无法下发。
                 }
             }
             if (proxyRank == info_.epRankId) {
@@ -967,9 +960,6 @@ private:
         for (uint32_t sourceServer = aiv; sourceServer < info_.serverNum; sourceServer += aivNum) {
             const uint32_t source = sourceServer * info_.ranksPerServer + info_.rankInServer;
             auto *ack = out + BaseAckLaneOffset(layout_, info_.epWorldSize, source, sourceServer_);
-            // 1300 -> 1301 brackets the peer-window lookup (see 700 in stage 6);
-            // 1303 marks the copy done and separates it from the flag that
-            // follows, so the last marker names which of the three faulted.
             auto *sin = (__gm__ uint8_t *)comm_.WindowIn(source);
             // [ownerInServer][localExpert]
             auto *dst = sin + BaseAckLaneOffset(layout_, info_.epWorldSize, source, sourceServer_);
@@ -977,12 +967,12 @@ private:
             if (source == info_.epRankId) {
                 CopyWindowBytes(ack, dst, layout_.baseAckStride);
 #if DEEPEP_LAYERED_DEBUG_LOG
-                // Same as stage 6: surface a bad peer address at 1301/1303.
+                // Same as stage 6: surface a bad peer address here.
                 SyncFunc<HardEvent::MTE3_S>();
 #endif
             } else {
                 if (!comm_.PostRdmaSend(ack, dst, source, layout_.baseAckStride, *doorbell_, *head_)) {
-                    // 见 705：区分 aiRMAInfo 缺失导致的提交失败。
+                    // 见阶段 6：区分 aiRMAInfo 缺失导致的提交失败。
                 }
             }
             auto *flag =

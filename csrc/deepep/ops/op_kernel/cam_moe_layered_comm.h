@@ -41,8 +41,8 @@ public:
 #ifndef __DAV_C310__  // A3 AiRMA RDMA write transport
         // aiRMAInfo is published by the AIV communication engine. When HCCL
         // leaves it null (e.g. HcclEngineCtxGet(COMM_ENGINE_AIV) failed) every
-        // PostRdmaSend returns false and the kernel's send trace points report
-        // it, instead of the op silently falling back to a window copy.
+        // PostRdmaSend returns false and callers bail out, instead of the op
+        // silently falling back to a window copy.
         rdmaInfo_ = (__gm__ HcclAiRMAInfo *)context_->aiRMAInfo;
         (void)roceContext;
 #else  // A5 Hcomm transport
