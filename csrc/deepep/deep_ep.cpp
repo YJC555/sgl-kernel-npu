@@ -1021,9 +1021,16 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
         const int64_t topk = topk_idx.size(1);
         const int64_t invocation_id = static_cast<int64_t>(++layered_combine_epoch);
         const int64_t window_capacity = static_cast<int64_t>(layered_window_bytes);
-        EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name, num_ranks, rank,
-                     hcom_ep_name, plan_header->expertNum, plan_header->bs, round, per_round_tokens, num_nvl_ranks,
-                     topk, plan_header->maxBs, owner_capacity, invocation_id, window_capacity, combined_x);
+        // EXEC_NPU_CMD 会用实参的静态类型重建被调函数的签名。int64_t 形参若用 32 位实参
+        // 传入（如 plan_header->bs/maxBs 为 uint32_t），栈上只写入低 4 字节，高 4 字节是
+        // 残留脏值，tiling 会读到 (garbage << 32) | value 这类异常值。此处按声明宽度显式
+        // 转换，int32 属性保持 int32，其余统一为 int64。
+        EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name,
+                     static_cast<int64_t>(num_ranks), static_cast<int64_t>(rank), hcom_ep_name,
+                     static_cast<int64_t>(plan_header->expertNum), static_cast<int64_t>(plan_header->bs),
+                     static_cast<int32_t>(round), static_cast<int32_t>(per_round_tokens),
+                     static_cast<int64_t>(num_nvl_ranks), topk, static_cast<int64_t>(plan_header->maxBs),
+                     static_cast<int64_t>(owner_capacity), invocation_id, window_capacity, combined_x);
         auto empty_topk_weights = at::empty({0}, at::dtype(at::kFloat).device(x.device()));
         EventHandle empty_event;
         return {combined_x, empty_topk_weights, empty_event};
