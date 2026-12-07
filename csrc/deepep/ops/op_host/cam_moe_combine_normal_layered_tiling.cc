@@ -238,7 +238,6 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
     OP_TILING_CHECK(epGroup == nullptr || tpGroup == nullptr, OP_LOGE(node, "communication group missing"),
                     return GRAPH_FAILED);
     ConfigureMc2(data, std::string(epGroup), std::string(tpGroup), l.serverNum > 1U);
-    TilingReport("milestone", rank, __LINE__, l.serverNum, "mc2");
     auto platform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint64_t aiv = platform.GetCoreNumAiv();
     platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, l.totalUbSize);
@@ -288,7 +287,6 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
     context->SetBlockDim(platform.CalcTschBlockDim(aiv, 0, aiv));
     context->SetScheduleMode(1);
     context->SetTilingKey(13000U);
-    TilingReport("ok", rank, __LINE__, workspace[0], nullptr);
     return GRAPH_SUCCESS;
 }
 
