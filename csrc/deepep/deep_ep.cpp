@@ -796,9 +796,14 @@ Buffer::internode_dispatch(const torch::Tensor &x, const std::optional<torch::Te
         auto plan = at::empty({plan_layout.total}, int_options);
         auto expert_total = at::empty({1}, int_options);
         const int64_t epoch = static_cast<int64_t>(++layered_epoch);
-        EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered, layered_context, expert_ids, hcom_ep_name, num_ranks, rank,
-                     num_nvl_ranks, num_experts, slots_per_server, epoch, hidden, max_bs, expert_alignment,
-                     recv_tokens_per_expert_i32, plan, expert_total);
+        // 与 combine 相同：EXEC_NPU_CMD 按实参静态类型重建签名，int64 形参若用 32 位实参
+        // 走栈传参会残留脏高位，这里统一按声明宽度显式转换。
+        EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered, layered_context, expert_ids, hcom_ep_name,
+                     static_cast<int32_t>(num_ranks), static_cast<int32_t>(rank),
+                     static_cast<int32_t>(num_nvl_ranks), static_cast<int32_t>(num_experts),
+                     static_cast<int32_t>(slots_per_server), static_cast<int64_t>(epoch),
+                     static_cast<int32_t>(hidden), static_cast<int64_t>(max_bs),
+                     static_cast<int64_t>(expert_alignment), recv_tokens_per_expert_i32, plan, expert_total);
         // 总接收token数量
         const int64_t actual_total = expert_total.to(at::kCPU).item<int32_t>();
         EP_HOST_ASSERT_S(actual_total >= 0, "normal layered notify", " returned a negative compact row count");
@@ -808,8 +813,9 @@ Buffer::internode_dispatch(const torch::Tensor &x, const std::optional<torch::Te
         auto recv_topk_idx_i32 = at::full({recv_rows, num_topk}, CamMoeLayered::INVALID_SLOT, int_options);
         auto recv_topk_weights = at::zeros({recv_rows, num_topk}, at::dtype(at::kFloat).device(device));
         EXEC_NPU_CMD(aclnnCamMoeDispatchNormalLayered, layered_context, new_x, new_topk_weights, expert_ids, plan,
-                     hcom_ep_name, num_ranks, rank, hcom_ep_name, num_experts, num_nvl_ranks, max_bs, recv_x,
-                     recv_topk_idx_i32, recv_topk_weights);
+                     hcom_ep_name, static_cast<int64_t>(num_ranks), static_cast<int64_t>(rank), hcom_ep_name,
+                     static_cast<int64_t>(num_experts), static_cast<int64_t>(num_nvl_ranks),
+                     static_cast<int64_t>(max_bs), recv_x, recv_topk_idx_i32, recv_topk_weights);
         // 每专家接收token数
         auto counts_cpu = recv_tokens_per_expert_i32.to(at::kCPU);
         std::vector<int> compact_counts;
