@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>09 · Plan ABI：主机算一次、设备端查表的元数据</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+h4{font-size:14px;margin:16px 0 6px;color:#b9c6da}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+pre code{background:transparent;padding:0}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+b{color:#e6ebf5}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <a href="06-compare.html">06 · 实现对照</a>
+  <a href="07-call-trace.html">07 · 调用顺序与打点</a>
+  <a href="08-window-model.html">08 · 窗口模型</a>
+  <a href="09-plan-abi.html">09 · plan ABI（本页）</a>
+  <a href="10-comm-transport.html">10 · 通信适配层</a>
+  <a href="11-entry-chain.html">11 · 入口链</a>
+  <a href="12-tiling-host.html">12 · tiling/host</a>
+  <a href="13-notify-kernel.html">13 · notify kernel</a>
+  <a href="14-dispatch-kernel.html">14 · dispatch kernel</a>
+  <a href="15-combine-kernel.html">15 · combine kernel</a>
+  <a href="16-constants-verification.html">16 · 常量与验收</a>
+  <h3>本页跳转</h3>
+  <a href="#09.0">09.0 为什么要 plan</a>
+  <a href="#09.1">09.1 常量头（plan.h L16-24）</a>
+  <a href="#09.2">09.2 `Phase` 枚举（L26-45）——flag 的状态机</a>
+  <a href="#09.3">09.3 `PlanHeader`（L59-154）——32 个 u32 的头</a>
+  <a href="#09.4">09.4 描述符结构体（L156-241）</a>
+  <a href="#09.5">09.5 `MakePlanLayout`（L738-770）——int32 偏移的逐段推导</a>
+  <a href="#09.6">09.6 plan 与 window 的分工（易混淆点）</a>
+  <a href="#09.7">09.7 严谨性备注</a>
+</nav>
+<main>
+<h1>09 · Plan ABI：主机算一次、设备端查表的元数据</h1>
+<div class="note">本讲对象：<code>csrc/deepep/ops/common/include/cam_moe_layered_plan.h</code> 的<br><code>PlanHeader</code>、<code>SourcePacketDesc</code>、<code>DispatchBatchMeta</code> 等结构体，以及 <code>MakePlanLayout</code>。<br>与 08 的分工：08 讲"HCCL 窗口里的字节怎么排"，本讲讲"plan tensor 里的 int32 元数据怎么排"。<br>两者是<b>两套独立内存</b>：plan 是 host 分配、device 读写的持久 GM tensor；window 是 HCCL 注册的通信内存。</div>
+<hr>
+<h2 id="09.0">09.0 为什么要 plan</h2>
+<p>dispatch/combine 需要知道：每个 token 该走哪个 round、哪个 slot、每个目标 server 有几个 member、</p>
+<p>每个 local expert 从第几行开始收……这些信息<b>在 notify 阶段由 host 侧规划一次</b>，写成一份 int32 数组（plan），</p>
+<p>dispatch 和 combine kernel 只读它、按固定偏移取字段。</p>
+<p>为什么不每个 kernel 自己算？因为<b>"一次规划、三方共用"</b>才能保证三处对同一 token 的 round/slot/row 认知完全一致——</p>
+<p>任何一处重算，只要有一处边界条件处理不同，就会出现"A 认为这行是专家 3、B 认为这行是专家 5"，直接数据错乱。</p>
+<hr>
+<h2 id="09.1">09.1 常量头（plan.h L16-24）</h2>
+<pre><code>
+constexpr uint32_t PLAN_MAGIC   = 0x4C4D4F45U;   // "LMOE" ASCII
+constexpr uint32_t PLAN_VERSION = 26U;
+constexpr uint32_t DISPATCH_CHUNK_TARGET_BYTES = 128U * 1024U;
+constexpr int32_t  INVALID_SLOT = -1;
+constexpr uint32_t ALIGN_BYTES  = 32U;
+constexpr uint32_t CACHE_LINE_ISOLATION_BYTES = 128U;
+constexpr uint32_t CONTROL_FLAG_STRIDE = CACHE_LINE_ISOLATION_BYTES;
+</code></pre>
+<ul>
+<li><code>PLAN_MAGIC</code>：<code>0x4C4D4F45</code> 拆成 4 字节是 <code>'L''M''O''E'</code>。Host 填 plan 时写魔数，device 读前校验，</li>
+<p>  防止把旧版本/别的协议生成的 tensor 当成自己的 plan 读（后果是乱读偏移 → 越界或错位）。</p>
+<li><code>PLAN_VERSION=26</code>：ABI 版本。dispatch/combine 必须拒绝不匹配版本（注释 L63）。改任何结构体布局都要 +1。</li>
+<li><code>DISPATCH_CHUNK_TARGET_BYTES=128KB</code>：见 08.2.8 的 chunk 推导。</li>
+<li><code>INVALID_SLOT=-1</code>：packetSlot 数组里"该 token 对这个 server 无 member"的标记。用 -1 而非 0，</li>
+<p>  因为 slot 0 是合法槽位；用负值让"未初始化/无效"和"第 0 槽"可区分。</p>
+<li><code>ALIGN_BYTES=32</code>：所有 int32 段起点 32B 对齐（8 个 int32），让后续 RDMA/UB 搬运不跨自然边界。</li>
+<li><code>CACHE_LINE_ISOLATION_BYTES=128</code>、<code>CONTROL_FLAG_STRIDE=128</code>：见 08.2.2。</li>
+<hr>
+<h2 id="09.2">09.2 <code>Phase</code> 枚举（L26-45）——flag 的状态机</h2>
+<pre><code>
+enum class Phase : uint32_t {
+    CONTROL_COUNT_READY = 1,      // 源→目标：count 数据已写
+    CONTROL_BASE_READY = 2,       // 目标→源：base(row 起点)已回
+    DISPATCH_DATA_READY = 4,      // token 数据已到
+    SERVER_FANOUT_DONE = 5,       // 跨机部分 fanout 完成
+    PARTIAL_READY = 6,            // partial 已到
+    BUFFER_REUSABLE = 7,          // 缓冲可复用
+    DISPATCH_FANOUT_READY = 9,    // 节点内 fanout 完成
+    DISPATCH_METADATA_READY = 11, // 元数据可读
+    DISPATCH_PROXY_REUSABLE = 12, // proxy 缓冲可复用
+    COMBINE_OWNER_READY = 16,     // owner 已备好
+    COMBINE_OWNER_CONSUMED = 17,
+    COMBINE_SOURCE_READY = 18,
+    COMBINE_SOURCE_CONSUMED = 19,
+    COMBINE_GLOBAL_READY = 20,
+    DISPATCH_CHUNK_READY = 21,
+    DISPATCH_REUSABLE = 22,
+    DISPATCH_REVERSE_DONE = 23,
+    DISPATCH_PIPELINE_ERROR = 24,
+};
+</code></pre>
+<p><b>为什么枚举值不连续（1,2,4,5,6,7,9,11,12,16..24）？</b></p>
+<p>这些数字直接作为 <code>stateOffset</code> 里 phase flag 数组的<b>下标</b>（<code>PhaseFlagOffset</code> L547-553：</p>
+<p><code>(targetServer*serverNum+sourceServer)*stateLaneStride + phase</code>）。</p>
+<p>不连续是有意的：早期版本删掉的 phase 留下空洞，但<b>空洞地址不回收</b>，避免改动已发布 flag 地址导致新旧 kernel 对不上。</p>
+<p><code>static_cast&lt;uint32_t&gt;(phase)</code> 直接当下标，所以枚举值必须 &lt; stateLaneStride 的前 16 个槽（16+... 是 stride 的前段）。</p>
+<h3>09.2.1 <code>ComposeFlag</code> 与 epoch（L47-50）</h3>
+<pre><code>
+constexpr uint64_t ComposeFlag(uint64_t epoch, Phase phase) {
+    return (epoch &lt;&lt; 8U) | static_cast&lt;uint64_t&gt;(phase);
+}
+</code></pre>
+<p>flag 是 64-bit：<b>低 8 位放 phase，高 56 位放 epoch</b>。</p>
+<li>为什么合并成一个 64-bit 字？RDMA 一次写 8 字节原子，读写不撕裂（配合 64B/128B 隔离）。</li>
+<li>为什么要 epoch？ping-pong 复用窗口，但<b>上一批的旧 flag 还留在同一地址</b>。接收方必须区分"这是本批的 flag"还是"上一批残留"。</li>
+<p>  epoch 每批 +1（host 在 plan header 写入，见 09.3），接收方轮询到 <code>ComposeFlag(thisEpoch, phase)</code> 才认为有效。</p>
+<li>为什么 phase 只用低 8 位？24 &lt; 256，足够；高 56 位全给 epoch，<code>2^56</code> 批次内不会回绕。</li>
+<li><code>epoch</code> 由 host 侧的 readiness/notify 递增（见 tiling 章 <code>epoch</code> 字段）。</li>
+<h3>09.2.2 为什么先 payload 后 flag（发送顺序）</h3>
+<p>注释在 comm.h L217-220 说得很明确：<b>ready flag 绝不和 payload 打包进同一个 WQE</b>。</p>
+<p>发送方先发 payload 的 WQE，再单独发一个 8B 的 flag WQE。接收方只轮询那一个 64-bit 字。</p>
+<p>否则 PCIe/RoCE 不保证两个不同 cache line 的写序，接收方可能"看到 flag 但 payload 还没落地"。</p>
+<hr>
+<h2 id="09.3">09.3 <code>PlanHeader</code>（L59-154）——32 个 u32 的头</h2>
+<p><code>static_assert(sizeof(PlanHeader) == 32*sizeof(uint32_t))</code>（L243）：<b>头恰好 128B</b>。</p>
+<p>为什么固定 128B？一个 cache line + 各 section 起点对齐，host/device 按固定偏移读字段，字节级稳定。</p>
+<p>字段逐组（含义来自 L60-153 注释 + 用途推断）：</p>
+<table>
+<tr><th>字段</th><th>类型</th><th>含义</th><th>从哪里来 / 到哪里去</th></tr>
+<tr><td><code>magic</code></td><td>u32</td><td><code>0x4C4D4F45</code></td><td>host 写；device 读前校验</td></tr>
+<tr><td><code>version</code></td><td>u32</td><td>26</td><td>host 写；device 校验</td></tr>
+<tr><td><code>epochLo/epochHi</code></td><td>u32×2</td><td>64-bit epoch</td><td>host 每批 +1；<code>ComposeFlag</code> 用</td></tr>
+<tr><td><code>bs</code></td><td>u32</td><td>本 rank 实际 token 数</td><td>Python 传入</td></tr>
+<tr><td><code>maxBs</code></td><td>u32</td><td>每 rank 统一容量</td><td>tiling（对齐后）</td></tr>
+<tr><td><code>validRounds</code></td><td>u32</td><td>有效轮数 = ceil(bs/slots)</td><td>tiling</td></tr>
+<tr><td><code>hiddenSize</code></td><td>u32</td><td>h（7168）</td><td>Python</td></tr>
+<tr><td><code>topk</code></td><td>u32</td><td>K（8）</td><td>Python</td></tr>
+<tr><td><code>expertNum</code></td><td>u32</td><td>全局专家数</td><td>Python</td></tr>
+<tr><td><code>worldSize</code></td><td>u32</td><td>EP rank 数（32）</td><td>Python</td></tr>
+<tr><td><code>serverNum</code></td><td>u32</td><td>节点数（2）</td><td>tiling</td></tr>
+<tr><td><code>ranksPerServer</code></td><td>u32</td><td>每节点卡数（16）</td><td>tiling</td></tr>
+<tr><td><code>rankId</code></td><td>u32</td><td>全局 rank</td><td>Python</td></tr>
+<tr><td><code>rankInServer</code></td><td>u32</td><td>节点内 rank</td><td>计算 <code>rankId % ranksPerServer</code></td></tr>
+<tr><td><code>physicalRounds</code></td><td>u32</td><td>ceil(maxBs/slots)</td><td>tiling</td></tr>
+<tr><td><code>slotsPerServer</code></td><td>u32</td><td>每轮槽位</td><td>tiling</td></tr>
+<tr><td><code>recordStrideBytes</code></td><td>u32</td><td>14400</td><td>tiling（DispatchRecordStride）</td></tr>
+<tr><td><code>packetCountOffset</code></td><td>u32</td><td>section 元素偏移</td><td>MakePlanLayout</td></tr>
+<tr><td><code>packetSlotOffset</code></td><td>u32</td><td>section 元素偏移</td><td>MakePlanLayout</td></tr>
+<tr><td><code>expertCountOffset</code></td><td>u32</td><td>section 元素偏移</td><td>MakePlanLayout</td></tr>
+<tr><td><code>localExpertOffset</code></td><td>u32</td><td>section 元素偏移</td><td>MakePlanLayout</td></tr>
+<tr><td><code>localExpertCountOffset</code></td><td>u32</td><td>section 元素偏移</td><td>MakePlanLayout</td></tr>
+<tr><td><code>packetDescOffset</code></td><td>u32</td><td>section 元素偏移</td><td>MakePlanLayout</td></tr>
+<tr><td><code>memberDescOffset</code></td><td>u32</td><td>section 元素偏移</td><td>MakePlanLayout</td></tr>
+<tr><td><code>totalElements</code></td><td>u32</td><td>plan 总 int32 数</td><td>MakePlanLayout（<code>total</code>）</td></tr>
+<tr><td><code>dispatchMemberCountOffset</code></td><td>u32</td><td>section 元素偏移</td><td>MakePlanLayout</td></tr>
+<tr><td><code>globalCombineRows</code></td><td>u32</td><td>全局最大 compact 行数</td><td>notify BaseAck 回程写</td></tr>
+<tr><td><code>reserved[4]</code></td><td>u32×4</td><td>占位</td><td>保持 128B</td></tr>
+</table>
+<p><b>关键</b>：<code>*Offset</code> 都是<b>int32 元素下标</b>，不是字节偏移（L57-58 注释）。kernel 取数组要 <code>plan[offset + i]</code>。</p>
+<p><code>rankInServer</code>：注释 L100-102 说"用于确定跨 server RDMA 的同号 landing rank"。因为 A3 只布线同号卡</p>
+<p>（rank r ↔ rank r+16），源 rank 的 <code>rankInServer</code> 就是它在对端目标 server 的 landing rank。</p>
+<hr>
+<h2 id="09.4">09.4 描述符结构体（L156-241）</h2>
+<table>
+<tr><th>结构</th><th>字段</th><th>大小</th><th>作用</th></tr>
+<tr><td><code>SourcePacketDesc</code></td><td>sourceToken, memberBegin, memberCount, dispatchOrdinal</td><td>16B</td><td>源侧记录每个 token 发往某 server 的 packet 信息</td></tr>
+<tr><td><code>ReversePacketDesc</code></td><td>sourceRank, sourceToken</td><td>8B</td><td>反向索引：从 proxy 恢复源 token</td></tr>
+<tr><td><code>MemberDesc</code></td><td>expertId, expertRow, topkSlot</td><td>12B</td><td>一个 member 的目标专家、compact 行、topk 槽</td></tr>
+<tr><td><code>ReverseMember</code></td><td>expertId, expertRow, topkSlot, weightBits</td><td>16B</td><td>proxy 本地反向索引，跨 dispatch/窗口复用保留</td></tr>
+<tr><td><code>CountControlMeta</code></td><td>sourceReturnBase + padding[7]</td><td>32B</td><td>固定 32B 控制块，后续数组对齐</td></tr>
+<tr><td><code>BaseAckControlMeta</code></td><td>serverMaxRows, ingressOffset(Lo/Hi), payloadBytes(Lo/Hi), reserved[3]</td><td>32B</td><td>BaseAck 回程：行 base + 最大行数 + ingress 偏移</td></tr>
+<tr><td><code>DispatchBatchMeta</code></td><td>packetCount, memberCount, packetMetaOffset, tokenRecordOffset, memberMetaOffset, reserved, ingressOffsetLo/Hi</td><td>32B</td><td>一个 batch 的固定头</td></tr>
+<tr><td><code>DispatchPacketMeta</code></td><td>sourceToken, memberBegin, memberCount</td><td>12B</td><td>batch 内每 packet 元数据</td></tr>
+<tr><td><code>DispatchMemberMeta</code></td><td>expertId, expertRow, topkSlot</td><td>12B</td><td>batch 内每 member 元数据</td></tr>
+<tr><td><code>DispatchTopkRouteRecord</code></td><td>expertId, weightBits</td><td>8B</td><td>每 token 的完整路由（expert + 权重量化位）</td></tr>
+<tr><td><code>PartialRecordHeader</code></td><td>epoch, sourceRank, sourceToken, round, sourceSlot, dstServer, reserved</td><td>32B</td><td>partial 记录头</td></tr>
+</table>
+<p><code>static_assert</code> 群（L243-256）逐一钉死上面每个大小与 <code>DispatchBatchMeta</code> 的 ingress 偏移（word 6/7），</p>
+<p>防止有人改字段顺序导致 ABI 与 kernel 硬编码偏移（L166/168 等）对不上。</p>
+<p><b>为什么 <code>weightBits</code> 是 int32 而不是 float？</b> 权重要跨 RDMA 传输且要位精确（多卡累加必须复现同样的浮点值），</p>
+<p>用 <code>int32</code> 存 <code>float</code> 的位模式（<code>__float_as_int</code> 语义），避免 RDMA 传输中的浮点规约/NaN 归一化。</p>
+<p><b>为什么 <code>CountControlMeta</code> 和 <code>BaseAckControlMeta</code> 都是 32B 且带 padding？</b></p>
+<p>注释 L184-185："The fixed 32B control block keeps the following arrays aligned for RDMA"。</p>
+<p>32B 块让后续数组从 32B 对齐地址开始，RDMA 搬运不必处理 unaligned 尾部。</p>
+<hr>
+<h2 id="09.5">09.5 <code>MakePlanLayout</code>（L738-770）——int32 偏移的逐段推导</h2>
+<p>返回 <code>PlanLayout</code>（L714-736），每个字段是<b>某 section 在 plan 数组里的起始 int32 下标</b>，<code>total</code> 是总元素数。</p>
+<h3>09.5.1 逐段（带小例子）</h3>
+<pre><code>
+l.packetCount        = HeaderElements();                          // 32（header 占 32 个 int32）
+l.dispatchMemberCount= l.packetCount + rounds*serverNum;          // packetCount 段 [rounds,serverNum]
+l.packetSlot         = l.dispatchMemberCount + rounds*serverNum;  // dispatchMemberCount 段同尺寸
+l.expertCount        = l.packetSlot + maxBs*serverNum;            // packetSlot 段 [maxBs,serverNum]
+l.localExpertOffset  = l.expertCount + rounds*serverNum*expertsPerServer;  // expertCount 段 [round,server,expertInServer]
+l.localExpertCount   = l.localExpertOffset + LocalExpertNum(expertNum, worldSize == 0 ? 0 : expertNum/worldSize); // 每 rank localExperts
+l.packetDesc         = l.localExpertCount + LocalExpertNum(expertNum, worldSize);
+l.memberDesc         = l.packetDesc + rounds*serverNum*slots*PacketElements();   // 每 packet 4 个 int32
+l.sourceReturnBase   = l.memberDesc + rounds*serverNum*slots*k*MemberElements(); // 每 member 3 个 int32
+...
+</code></pre>
+<li><code>PacketElements() = sizeof(SourcePacketDesc)/4 = 4</code>；<code>MemberElements() = 3</code>；<code>ReverseMemberElements() = 4</code>（L258-277）。</li>
+<li><code>LocalExpertNum(expertNum, worldSize) = expertNum/worldSize</code>（L278-281）：每 rank 分到的专家数。</li>
+<p>  本仓假设专家在 rank 间<b>均分</b>（EP）。256/32 = <b>8</b>（与 08 里 localExperts=8 一致）。</p>
+<li><code>packetSlot</code> 段尺寸 <code>maxBs*serverNum</code>：注释 L746-749 解释——"token determines its physical round,</li>
+<p>  so slots only need [BS, server] storage rather than a redundant [round, BS, server] matrix"。</p>
+<p>  即一个 token 的物理轮次由 token 自身决定，不必为每个 round 再存一份 slot 矩阵，省内存。</p>
+<h3>09.5.2 尾段（ingress 字节偏移、反向索引）</h3>
+<pre><code>
+l.sourceReturnBase = ...;
+l.outboundBase       = l.sourceReturnBase + serverNum;
+l.outboundBytes      = l.outboundBase + 2*serverNum;
+l.outboundTotalBytes = l.outboundBytes + 2*serverNum;
+l.sendIngressBase    = l.outboundTotalBytes + 2;
+l.sendIngressBytes   = l.sendIngressBase + 2*serverNum;
+l.recvIngressBase    = l.sendIngressBytes + 2*serverNum;
+l.recvIngressBytes   = l.recvIngressBase + 2*serverNum;
+l.reverseCount       = l.recvIngressBytes + 2*serverNum;
+l.reverseReturnBase  = l.reverseCount + serverNum;
+l.reversePacket      = l.reverseReturnBase + serverNum;
+l.reverseMember      = l.reversePacket + worldSize*maxBs*ReversePacketElements();  // 每个 (srcRank, token) 的逆向 packet
+l.total              = l.reverseMember + worldSize*maxBs*k*ReverseMemberElements(); // 每 member 4 个 int32
+</code></pre>
+<p><code>outboundBytes</code> / <code>*IngressBytes</code> 存的是 <code>Lo/Hi</code> <b>两半</b>（<code>2*serverNum</code> 个 int32：Lo 和 Hi 各 serverNum 个），</p>
+<p>因为窗口可能 &gt;4GB，字节偏移用 64-bit，拆成两个 u32 存（与 <code>DispatchBatchMeta::ingressOffsetLo/Hi</code> 一致）。</p>
+<p><code>reversePacket</code> 尺寸 <code>worldSize*maxBs</code>：每个源 rank 最多 maxBs 个 token，每 token 一个 <code>ReversePacketDesc(2 int32)</code>。</p>
+<p><code>reverseMember</code> 尺寸 <code>worldSize*maxBs*k</code>：每 token 最多 k 个 <code>ReverseMember(4 int32)</code>。</p>
+<h3>09.5.3 一个完整例子（本仓：bs=maxBs=64, k=8, worldSize=32, serverNum=2, rounds=ceil(64/slotsPerServer), slots=maxBs?）</h3>
+<div class="note">具体 rounds/slots 取值取决于 tiling 对 slotsPerServer 的定义，详见 12 章。此处只给结构式：</div>
+<pre><code>
+total = 32(header)
+      + rounds*2(packetCount) + rounds*2(dispatchMemberCount)
+      + 64*2(packetSlot=128)
+      + rounds*2*128(expertCount)
+      + 8 + 8 (localExpertOffset/Count, 每 rank 8 专家)
+      + rounds*2*slots*4(packetDesc, 每 packet 4 int32)
+      + rounds*2*slots*8*3(memberDesc, 每 member 3 int32)
+      + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2(sourceReturnBase..recvIngressBytes 各 2*serverNum=4? 见下)
+      + ...
+</code></pre>
+<p>（精确数值以 tiling 章按实际 rounds/slots 重算为准；本讲只证明"每个 section 下标 = 前一段起点 + 前一段元素数"的加法链是自洽的。）</p>
+<hr>
+<h2 id="09.6">09.6 plan 与 window 的分工（易混淆点）</h2>
+<table>
+<tr><th>维度</th><th>plan tensor</th><th>HCCL window</th></tr>
+<tr><td>分配者</td><td>host（<code>planElements</code> 决定大小）</td><td>HCCL（cann 按 requiredBytes 注册）</td></tr>
+<tr><td>生命周期</td><td>持久，跨批复用（只改 epoch/计数）</td><td>ping-pong 两半，按批切换</td></tr>
+<tr><td>内容</td><td>路由规划（int32：slot/round/row/expert）</td><td>实际 token 字节 + flag</td></tr>
+<tr><td>读写者</td><td>notify 写、dispatch/combine 读</td><td>三算子都读写</td></tr>
+<tr><td>大小</td><td>与 bs 线性、与 k 线性</td><td>与 bs 线性但系数 1024（partial 区）→ 二次增长感</td></tr>
+</table>
+<p><b>为什么不全放进 window？</b> plan 是"控制面"，需要随机访问、跨批复用、host 可直接校验；window 是"数据面"，</p>
+<p>要对称、要能被 RDMA 直接寻址。混在一起会让"窗口容量"被控制信息挤兑，且 plan 的持久性会被 ping-pong 破坏。</p>
+<hr>
+<h2 id="09.7">09.7 严谨性备注</h2>
+<li>已证实（源码）：PlanHeader=128B；各描述符 static_assert 大小；MakePlanLayout 加法链；LocalExpertNum=expertNum/worldSize。</li>
+<li>推断：<code>weightBits</code> 存 float 位模式的动机（源码无注释直说，依据"跨卡位精确累加"的工程常识）。</li>
+<li>待验证：09.5.3 的完整数值需在 12 章按 tiling 实际 rounds/slots 代入后复核；本讲不写死未验证的数字。</li>
+
+</main>
+</div>
+</body>
+</html>

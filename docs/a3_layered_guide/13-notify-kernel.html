@@ -1,0 +1,1521 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>13 · Notify Kernel：notify_dispatch_normal_layered.cpp 逐行讲解</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+h4{font-size:14px;margin:16px 0 6px;color:#b9c6da}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+pre code{background:transparent;padding:0}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+b{color:#e6ebf5}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <a href="06-compare.html">06 · 实现对照</a>
+  <a href="07-call-trace.html">07 · 调用顺序与打点</a>
+  <a href="08-window-model.html">08 · 窗口模型</a>
+  <a href="09-plan-abi.html">09 · plan ABI</a>
+  <a href="10-comm-transport.html">10 · 通信适配层</a>
+  <a href="11-entry-chain.html">11 · 入口链</a>
+  <a href="12-tiling-host.html">12 · tiling/host</a>
+  <a href="13-notify-kernel.html">13 · notify kernel（本页）</a>
+  <a href="14-dispatch-kernel.html">14 · dispatch kernel</a>
+  <a href="15-combine-kernel.html">15 · combine kernel</a>
+  <a href="16-constants-verification.html">16 · 常量与验收</a>
+  <h3>本页跳转</h3>
+  <a href="#13.0">13.0 一句话总览</a>
+  <a href="#13.1">13.1 文件总览与 14 阶段流水</a>
+  <a href="#13.2">13.2 常量与宏逐条（L14-62）</a>
+  <a href="#13.3">13.3 Init（L94-134）：指针绑定与本地派生量</a>
+  <a href="#13.4">13.4 工作区切片公式（L168-196）</a>
+  <a href="#13.5">13.5 Cleanup（L262-303）：plan 归零与计数片初始化</a>
+  <a href="#13.6">13.6 InitPlanHeader（L363-405）：AIV0 写 plan 头</a>
+  <a href="#13.7">13.7 BuildLocalRoutePlanParallel（L407-487）：本地路由表构建</a>
+  <a href="#13.8">13.8 通用搬运/存储工具（L198-260）</a>
+  <a href="#13.9">13.9 ReduceWorkspaceRange 与 BuildPrefix（L305-361）</a>
+  <a href="#13.10">13.10 ReduceLocalCounts（L489-577）：归约 + 全局偏移回填</a>
+  <a href="#13.11">13.11 PlanOutboundPayloads（L579-614）：outbound 字节规划</a>
+  <a href="#13.12">13.12 四个窗口原语（L616-674）</a>
+  <a href="#13.13">13.13 PublishCountControls（L675-756）：阶段 6，发送计数给目标 server</a>
+  <a href="#13.14">13.14 AggregateServerCounts（L758-831）：阶段 7，proxy 聚合计数</a>
+  <a href="#13.15">13.15 ApplyProxyAggregatesToOwner（L833-887）：阶段 8，owner 算行基</a>
+  <a href="#13.16">13.16 Fanout / Wait / Assemble（L889-1005）：阶段 9-11</a>
+  <a href="#13.17">13.17 PublishBaseAcksFromProxies（L1007-1050）：阶段 12</a>
+  <a href="#13.18">13.18 ApplyAllReturnedRowBases（L1051-1158）：阶段 13，回填行号</a>
+  <a href="#13.19">13.19 入口函数（L1187-1265）</a>
+  <a href="#13.20">13.20 与 08/09/12 章交叉对照与严谨性备注</a>
+</nav>
+<main>
+<h1>13 · Notify Kernel：notify_dispatch_normal_layered.cpp 逐行讲解</h1>
+<div class="note">本章对象：notify 算子的 device 侧（AIV kernel）完整实现。<br>对应源码（本仓库，路径以 <code>d:\trae_codes\1204\sgl-kernel-npu\</code> 为根）：<br>- <code>csrc\deepep\ops\op_kernel\notify_dispatch_normal_layered.cpp</code>（1267 行，下称 notify kernel）<br>- 公共通信适配：<code>csrc\deepep\ops\op_kernel\cam_moe_layered_comm.h</code>（下称 comm.h）<br>- 公共布局/plan 数学：<code>csrc\deepep\ops\common\include\cam_moe_layered_plan.h</code>（下称 plan.h）<br>- Host 侧 tiling：<code>csrc\deepep\ops\op_host\notify_dispatch_normal_layered_tiling.cc</code>（12 章对象）<br>前置阅读：第 08 章（窗口模型，本文件所有 window 偏移都来自 <code>MakeWindowLayout</code>）、第 09 章（plan ABI，本文件在 plan 的各 section 里写数据）、第 12 章（tiling，本文件的 <code>info_</code>（<code>CamMoeLayeredInfo</code>）全部字段由 tiling data 填充）。<br>本章假定你已经知道"窗口是什么、plan 是什么、tiling 给了哪些参数"，只回答一个问题：<b>notify kernel 从读 topk_idx 到把 plan 回填成 dispatch/combine 可用的完整路由计划，每一行代码在做什么、为什么这样做、数据从哪来、写到哪去。</b></div>
+<hr>
+<h2 id="13.0">13.0 一句话总览</h2>
+<p>notify kernel 是一个<b>AIV-only 的 14 阶段软件流水</b>（每阶段之间用 <code>StageBoundary</code> 做全核同步）。它读入本次调用每个 token 的 topk 专家选择，在本 server 内部并行构建本地路由表，再把各 AIV 的私有计数归约成全局计数，通过 HCCL 窗口把计数与行基（row base）信息在两台 server 之间来回搬运两次（一次"发送计数"、一次"回收行号"），最终把 plan 填成三个部分：</p>
+<ol>
+<li><b>路由元数据</b>（packetDesc / memberDesc / packetSlot / 各计数 section）——dispatch kernel 据此把 token 送往目标 server；</li>
+<li><b>发送/接收字节规划</b>（outbound / sendIngress / recvIngress / sourceReturnBase）——dispatch kernel 据此在 payload 区里定位数据；</li>
+<li><b>专家行基</b>（localExpertOffset / localExpertCount / memberDesc.expertRow / globalCombineRows）——dispatch 写回、combine 读取。</li>
+<p>一句话：<b>notify 是"发车前把所有路由路线和行李舱位算好并刻进 plan"的那个角色。</b></p>
+<hr>
+<h2 id="13.1">13.1 文件总览与 14 阶段流水</h2>
+<h3>13.1.1 文件骨架</h3>
+<table>
+<tr><th>行号</th><th>内容</th></tr>
+<tr><td>L1</td><td><code>#if DEEPEP_CANN_VERSION_NUM &gt;= DEEPEP_LAYERED_MIN_CANN_VERSION</code>：版本守卫，CANN 版本不够则整个文件编译为空（与 op_host 的注册守卫一致）</td></tr>
+<tr><td>L3-9</td><td>头文件：<code>kernel_operator.h</code>（AscendC 算子 API）、tiling 结构体、plan.h、comm.h</td></tr>
+<tr><td>L11-62</td><td>匿名命名空间：常量（13.2）、<code>static_assert</code>、调试日志宏（<code>DEEPEP_LAYERED_DEBUG_LOG</code> / <code>LAYERED_LOG</code>）</td></tr>
+<tr><td>L64-1184</td><td><code>class NotifyDispatchNormalLayered</code>：<code>Init</code> / <code>Process</code> / 各阶段私有方法 / 成员变量</td></tr>
+<tr><td>L1187-1265</td><td>全局入口 <code>notify_dispatch_normal_layered</code>（extern "C"，13.19）</td></tr>
+<tr><td>L1267</td><td><code>#endif</code></td></tr>
+</table>
+<h3>13.1.2 14 阶段流水表（<code>Process()</code>，L136-165）</h3>
+<p>每一阶段之间是 <code>StageBoundary(stage)</code>：本核先 2 次 <code>PipeBarrier&lt;PIPE_ALL&gt;()</code>（把本核所有流水线排空），再 <code>SyncAll&lt;true&gt;()</code>（48 个 AIV 全部汇合）。<b>这是正确性的硬前提</b>：下一阶段要读的 GM 数据可能刚被别的核写，不收敛就读写竞争。</p>
+<table>
+<tr><th>阶段</th><th>函数（行号）</th><th>做什么</th><th>谁在写 plan/窗口</th></tr>
+<tr><td>1</td><td><code>Cleanup()</code>（L262）</td><td>清零 plan 普通元数据 + 各 AIV 私有计数片；packetSlot 填 <code>INVALID_SLOT</code></td><td>本核自己的 workspace 计数片</td></tr>
+<tr><td>2</td><td><code>InitPlanHeader()</code>（L363）</td><td>只 AIV0：写 plan 头 128B + <code>total_=0</code></td><td>plan 头</td></tr>
+<tr><td>3</td><td><code>BuildLocalRoutePlanParallel()</code>（L407）</td><td>按 topk_idx 构建本地路由：每 token 每目标 server 一条 packet 描述，每 (token,k) 一条 member 描述</td><td>plan 的 packetDesc/memberDesc/packetSlot + 本核计数片</td></tr>
+<tr><td>4</td><td><code>ReduceLocalCounts()</code>（L489）</td><td>48 个 AIV 的计数片归约成全局计数，写 plan 的 packetCount/dispatchMemberCount/expertCount；给 desc/member 补全局偏移</td><td>plan 计数区 + 各 desc</td></tr>
+<tr><td>5</td><td><code>PlanOutboundPayloads()</code>（L579）</td><td>只 AIV0：为每目标 server 算 outbound 字节偏移/长度（<code>DispatchBatchPayloadBytes</code>）</td><td>plan 的 outboundBase/outboundBytes/outboundTotalBytes</td></tr>
+<tr><td>6</td><td><code>PublishCountControls()</code>（L675）</td><td>把本 rank 的计数消息（CountControl）发给目标 server 的同号卡 proxy</td><td>对方 server 同号卡窗口的 control lane + flag</td></tr>
+<tr><td>7</td><td><code>AggregateServerCounts()</code>（L758）</td><td>本 rank 作 proxy：收齐各 server 同号卡发来的计数，按 owner 聚合进自己的窗口</td><td>本窗口 aggregate stage + 各 owner 窗口</td></tr>
+<tr><td>8</td><td><code>ApplyProxyAggregatesToOwner()</code>（L833）</td><td>本 rank 作 owner：收齐所有 proxy 的聚合，算每个本地专家的行基，写 plan 与 BaseAckStage</td><td>plan 的 localExpertOffset/localExpertCount + recv_ + 自己窗口 stage</td></tr>
+<tr><td>9</td><td><code>FanoutBaseAckSlicesToProxies()</code>（L889）</td><td>把 BaseAckStage 的切片分发给本 server 内各 proxy 的窗口</td><td>各 proxy 窗口的 fanout 区 + flag</td></tr>
+<tr><td>10</td><td><code>WaitAllBaseAckSlices()</code>（L913）</td><td>等本 server 内所有 owner 的 fanout 切片到齐</td><td>—</td></tr>
+<tr><td>11</td><td><code>AssembleBaseAcksAtProxies()</code>（L926）</td><td>作 proxy：把各 owner 的切片组装成一条完整的 BaseAck lane（控制元数据 + 专家行基矩阵）</td><td>自己窗口的 ack lane + plan 的 recvIngressBase/recvIngressBytes</td></tr>
+<tr><td>12</td><td><code>PublishBaseAcksFromProxies()</code>（L1007）</td><td>把 BaseAck lane RDMA 发回源 server 的源 rank</td><td>对方窗口 ack lane + flag</td></tr>
+<tr><td>13</td><td><code>ApplyAllReturnedRowBases()</code>（L1051）</td><td>等所有目标 server 的 CONTROL_BASE_READY，回填每个 member 的最终行号；算 total_ 与 globalCombineRows</td><td>plan 的 memberDesc.expertRow、sendIngress、total_、header</td></tr>
+<tr><td>14</td><td>—</td><td>整个接收计划已完成（收尾同步）</td><td>—</td></tr>
+</table>
+<p><b>为什么是"发送计数 + 回收行号"两次跨 server？</b> 因为 A3 分层路由的 payload 是"紧凑排布"的（见 11 章 dispatch 的 partial 写入），源 rank 不知道目标 server 上各专家会收多少行，必须先发计数、让对方算出偏移（outbound→ingress），再回传偏移让源 rank 把行号填进 memberDesc。这样 dispatch kernel 无需任何额外同步即可直接搬运。</p>
+<hr>
+<h2 id="13.2">13.2 常量与宏逐条（L14-62）</h2>
+<h3>13.2.1 常量</h3>
+<pre><code>
+#ifdef __DAV_C310__
+constexpr uint32_t kHcommUbBytes = HCOMM_UB_BUF_SIZE;
+#else
+constexpr uint32_t kHcommUbBytes = 0U;
+#endif
+
+constexpr uint32_t kInitTileBytes = 60U * 1024U;              // 61440
+constexpr uint32_t kInitTileElements = kInitTileBytes / sizeof(int32_t);   // 15360
+constexpr uint32_t kReduceTileBytes = 60U * 1024U;            // 61440
+constexpr uint32_t kReduceTileElements = kReduceTileBytes / sizeof(int32_t); // 15360
+constexpr uint32_t kAggregateCopyTileBytes = 60U * 1024U;     // 61440
+constexpr uint32_t kSharedWorkUbBytes = 2U * kReduceTileBytes; // 122880 = 120KB
+constexpr uint32_t kMaxPrefixExperts = 1024U;
+constexpr uint32_t kMaxPrefixServers = 32U;
+constexpr uint32_t kExpertPrefixBytes = kMaxPrefixExperts * sizeof(int32_t); // 4096
+constexpr uint32_t kServerPrefixBytes = kMaxPrefixServers * sizeof(int32_t); // 128
+constexpr uint32_t kDataCopyThreshold = 128U;
+constexpr uint32_t kMaxRowsScratchStride = CACHE_LINE_ISOLATION_BYTES / sizeof(int32_t); // 32
+constexpr uint32_t kUbCopyAlignmentElements = 32U / sizeof(int32_t); // 8
+constexpr uint32_t kDrainAivCount = 16U;
+</code></pre>
+<p>逐条解释"为什么是这些值"：</p>
+<table>
+<tr><th>常量</th><th>值</th><th>为什么</th></tr>
+<tr><td><code>kHcommUbBytes</code></td><td>A3=0，A5=<code>HCOMM_UB_BUF_SIZE</code></td><td>A5 才有 hcomm（通信 AIV 引擎），A3 没有，直接 0（与 tiling 的 <code>HCOMM_UB_BYTES</code> 一致，已证实）</td></tr>
+<tr><td><code>kInitTileBytes</code></td><td>60KB</td><td>零填充/拷贝一次搬的最大字节数 = <b>UB 半区 60KB</b>（共享 UB 120KB = 2×60KB）。选 60KB 是 A3 UB 容量预算的一半，留出另一半给归约累加器</td></tr>
+<tr><td><code>kInitTileElements</code></td><td>15360</td><td>60KB ÷ 4B = 15360 个 int32</td></tr>
+<tr><td><code>kReduceTileBytes</code></td><td>60KB</td><td>归约分片大小，与 <code>kInitTileBytes</code> 一致，便于共用 UB 地址</td></tr>
+<tr><td><code>kAggregateCopyTileBytes</code></td><td>60KB</td><td>窗口 GM→UB→GM 搬运的单片大小（<code>CopyWindowBytes</code> 用）</td></tr>
+<tr><td><code>kSharedWorkUbBytes</code></td><td>120KB</td><td>共享工作 UB 总预算 = 2×60KB。tiling 侧 <code>SHARED_WORK_UB_BYTES=120KB</code>，两处一致（已证实）</td></tr>
+<tr><td><code>kMaxPrefixExperts</code></td><td>1024</td><td>前缀表最多容纳 1024 个专家 = <code>MAX_PREFIX_EXPERTS</code>（12 章），即专家数上限</td></tr>
+<tr><td><code>kMaxPrefixServers</code></td><td>32</td><td>前缀表最多容纳 32 个 server = <code>MAX_SERVERS</code>（12 章）</td></tr>
+<tr><td><code>kExpertPrefixBytes</code></td><td>4096</td><td>1024 专家 × 4B</td></tr>
+<tr><td><code>kServerPrefixBytes</code></td><td>128</td><td>32 server × 4B</td></tr>
+<tr><td><code>kDataCopyThreshold</code></td><td>128</td><td>归约元素数阈值：&lt;128 个元素时不做 UB 分片流水，直接标量 GM 累加。128 对应 cache line 隔离粒度（128B/4B=32 元素）的 4 倍——比一个小分片（32 元素）大，保证进入分片路径时每片至少能填满几个 cache line，减少 DataCopyPad 开销</td></tr>
+<tr><td><code>kMaxRowsScratchStride</code></td><td>32</td><td>= <code>CACHE_LINE_ISOLATION_BYTES(128)/4</code>。每个 AIV 的 MaxRowsScratch 槽占 128B（一个隔离粒度），避免相邻 AIV 的写入互相踩 cache line</td></tr>
+<tr><td><code>kUbCopyAlignmentElements</code></td><td>8</td><td>32B ÷ 4B。UB 描述区对齐到 32B 块（DataCopyPad 的 32B 对齐要求）</td></tr>
+<tr><td><code>kDrainAivCount</code></td><td>16</td><td>DrainPoint 只在前 16 个 AIV 上生效。原因见 L33-37 注释：这些 DrainPoint 曾是打印日志的位置，只有前 16 个 AIV 打印过，保留这些核的管线顺序即可（已证实）</td></tr>
+</table>
+<h3>13.2.2 五个 static_assert（L39-44）</h3>
+<pre><code>
+static_assert(kInitTileBytes &lt;= kReduceTileBytes);
+static_assert(kAggregateCopyTileBytes &lt;= kReduceTileBytes);
+static_assert(kReduceTileBytes % 32U == 0U);
+static_assert(kExpertPrefixBytes + 2U * kServerPrefixBytes &lt;= kReduceTileBytes);
+static_assert(CACHE_LINE_ISOLATION_BYTES % AscendC::CACHE_LINE_SIZE == 0U,
+              "Aggregate owner slices must isolate Ascend C cache lines");
+</code></pre>
+<table>
+<tr><th>断言</th><th>防止什么</th><th>数值代入（A3）</th></tr>
+<tr><td>1</td><td><code>initUb_</code> 与 <code>reduceSrcUb_</code> 在 UB 中重叠（都从偏移 0 开始），若 init 瓦片大于 reduce 瓦片则归约会把 init 数据踩坏</td><td>61440 ≤ 61440 ✓</td></tr>
+<tr><td>2</td><td><code>aggregateCopyUb_</code> 与 <code>initUb_</code>/<code>reduceSrcUb_</code> 也在偏移 0 重叠，瓦片必须 ≤ reduce 瓦片</td><td>61440 ≤ 61440 ✓</td></tr>
+<tr><td>3</td><td>DataCopyPad 需要 32B 对齐的搬运尺寸</td><td>61440 % 32 = 0 ✓</td></tr>
+<tr><td>4</td><td>expert 前缀表 + 两个 server 前缀表必须塞进 60KB 半区（<code>expertPrefixTensor</code> 在 60KB 处，<code>packetPrefix</code>/<code>memberPrefix</code> 在 60KB+4KB 处）</td><td>4096 + 2×128 = 4352 ≤ 61440 ✓</td></tr>
+<tr><td>5</td><td>窗口的 owner 聚合切片按 128B 隔离粒度切分，必须是设备 cache line 的整数倍，否则相邻切片共享 cache line 互相污染</td><td>128 % CACHE_LINE_SIZE = 0 ✓</td></tr>
+</table>
+<h3>13.2.3 调试日志宏（L46-62）</h3>
+<pre><code>
+#ifndef DEEPEP_LAYERED_DEBUG_LOG
+#define DEEPEP_LAYERED_DEBUG_LOG 1
+#endif
+
+#if DEEPEP_LAYERED_DEBUG_LOG
+#define LAYERED_LOG(...) printf(__VA_ARGS__)
+#else
+#define LAYERED_LOG(...) \
+    do {                 \
+    } while (0)
+#endif
+</code></pre>
+<ul>
+<li>默认开启打印；编译时 <code>-DDEEPEP_LAYERED_DEBUG_LOG=0</code> 可关闭。</li>
+<li>注释（L46-49）说明设计：kernel 是 AIV-only，每阶段之间都有全核同步，所以<b>每阶段只从 AIV0 打印一个标记</b>就足以定位崩溃/挂死阶段——最后一个打出的标记就是出错的阶段。</li>
+<li>本文件里 <code>LAYERED_LOG</code> 本身几乎不被调用（旧版打印已被移除），但宏保留；<code>DrainPoint</code> 里的两个 <code>PipeBarrier&lt;PIPE_ALL&gt;</code> 是这些旧打印留下的"功能化顺序"。</li>
+<hr>
+<h2 id="13.3">13.3 Init（L94-134）：指针绑定与本地派生量</h2>
+<h3>13.3.1 指针绑定（L102-116）</h3>
+<pre><code>
+topk_ = (__gm__ int32_t *)topkIdx;
+plan_ = (__gm__ int32_t *)layeredPlan;
+recv_ = (__gm__ int32_t *)recvTokensPerExpert;
+total_ = (__gm__ int32_t *)expertTotalCount;
+workspace_ = (__gm__ int32_t *)workspace;
+info_ = info;
+doorbell_ = &amp;doorbell;
+head_ = &amp;head;
+initUb_ = &amp;initUb;
+reduceSrcUb_ = &amp;reduceSrcUb;
+reduceAccUb_ = &amp;reduceAccUb;
+aggregateCopyUb_ = &amp;aggregateCopyUb;
+packetPrefixUb_ = &amp;packetPrefixUb;
+memberPrefixUb_ = &amp;memberPrefixUb;
+expertPrefixUb_ = &amp;expertPrefixUb;
+</code></pre>
+<li>5 个 GM 指针对应入口签名：<code>topk_idx</code>（输入）、<code>layeredPlan</code>、<code>recvTokensPerExpert</code>、<code>expertTotalCount</code>（输出）、<code>workspace</code>（临时计数区）。</li>
+<li><b>注意</b>：<code>Init</code> 的参数顺序是 <code>(roceContext, topkIdx, layeredPlan, recvTokensPerExpert, expertTotalCount, workspace, ...)</code>，而入口签名的输出顺序是 <code>recvTokensPerExpert, layeredPlan</code>（见 L1187-1194 注释，13.19 详述）——<code>Init</code> 内部按名字绑定，顺序错位只影响入口调用处，且入口处已按 op prototype 顺序传参。</li>
+<li>8 个 UB LocalTensor 指针保存为成员（<code>doorbell_</code> 等），因为后续大量成员函数要访问它们。</li>
+<h3>13.3.2 派生量（L117-133）</h3>
+<pre><code>
+DrainPoint(101U, info.epRankId);
+localExperts_ = info_.moeExpertNum / info_.epWorldSize;      // 256 / 32 = 8
+expertsPerServer_ = info_.moeExpertNum / info_.serverNum;    // 256 / 2 = 128
+sourceServer_ = info_.epRankId / info_.ranksPerServer;       // 0 或 1
+comm_.Init(info_.epRankId, roceContext, hcommUb, info_.isHybridDeployment != 0U);
+DrainPoint(102U, info.epRankId);
+layout_ = CamMoeLayered::MakeWindowLayout(
+    info_.moeExpertNum, info_.epWorldSize, info_.ranksPerServer, info_.serverNum, info_.physicalRounds,
+    info_.slotsPerServer, info_.recordStride, info_.partialStride, info_.k, info_.isHybridDeployment != 0U);
+countSlice_ = info_.physicalRounds * info_.serverNum * expertsPerServer_;   // 1*2*128 = 256
+packetSlice_ = info_.physicalRounds * info_.serverNum;                      // 1*2 = 2
+countSlicePadded_ = AlignWorkspaceElements(countSlice_);                    // 256
+packetSlicePadded_ = AlignWorkspaceElements(packetSlice_);                  // 32
+memberCountSlicePadded_ = packetSlicePadded_;                               // 32
+DrainPoint(103U, info.epRankId);
+</code></pre>
+<table>
+<tr><th>量</th><th>公式</th><th>代入</th><th>含义</th></tr>
+<tr><td><code>localExperts_</code></td><td><code>moeExpertNum/epWorldSize</code></td><td>8</td><td>本 rank 拥有的本地专家数（08/09 章恒等式，整除性由 tiling 校验保证）</td></tr>
+<tr><td><code>expertsPerServer_</code></td><td><code>moeExpertNum/serverNum</code></td><td>128</td><td>每个 server 的专家数</td></tr>
+<tr><td><code>sourceServer_</code></td><td><code>epRankId/ranksPerServer</code></td><td>0 或 1</td><td>本 rank 所在 server 编号</td></tr>
+<tr><td><code>layout_</code></td><td><code>MakeWindowLayout(...)</code></td><td>见 08 章</td><td>窗口布局（含所有 stride/offset），全部 Offset 函数都要用它</td></tr>
+<tr><td><code>countSlice_</code></td><td><code>physicalRounds·serverNum·expertsPerServer</code></td><td>1·2·128=256</td><td>本 AIV 私有计数片大小（按专家 × server 矩阵）</td></tr>
+<tr><td><code>packetSlice_</code></td><td><code>physicalRounds·serverNum</code></td><td>2</td><td>本 AIV 私有 packet 计数片大小（按 server）</td></tr>
+<tr><td><code>countSlicePadded_</code></td><td>对齐到 128B</td><td>256</td><td>256 本身已是 32 元素整数倍</td></tr>
+<tr><td><code>packetSlicePadded_</code></td><td>对齐到 128B</td><td>32</td><td>2 对齐到 32（128B）</td></tr>
+<tr><td><code>memberCountSlicePadded_</code></td><td>= packetSlicePadded_</td><td>32</td><td>member 计数片与 packet 计数片同宽</td></tr>
+</table>
+<p><b>为什么三个切片都要 padded 对齐到 128B？</b> 因为 48 个 AIV 各自独立写自己的计数片，若两个相邻 AIV 的切片共享同一 cache line，DMA 写回与另一核的读会互相污染（cache line 撕裂）。对齐到 <code>CACHE_LINE_ISOLATION_BYTES</code>（128B）保证每核一片独占。</p>
+<p><b><code>comm_.Init</code> 干了什么？</b> 这是 comm.h 的 <code>CommAdapter::Init(rankId, roceContext, hcommUb, isHybridDeployment)</code>：A3 路径下 <code>context_=(__gm__ HcclOpParam*)GetHcclContext&lt;HCCL_GROUP_ID_0&gt;()</code>、<code>rdmaInfo_=context_-&gt;aiRMAInfo</code>（已证实，10 章详述）。注释 L122-123 明确指出 A3 依赖这个绑定来的 AI-RMA 上下文。</p>
+<hr>
+<h2 id="13.4">13.4 工作区切片公式（L168-196）</h2>
+<pre><code>
+__aicore__ inline uint64_t CountSlice(uint32_t aiv) const
+{
+    return (uint64_t)aiv * countSlicePadded_;
+}
+
+__aicore__ inline uint64_t PacketSlice(uint32_t aiv) const
+{
+    return (uint64_t)info_.aivNum * countSlicePadded_ + (uint64_t)aiv * packetSlicePadded_;
+}
+
+__aicore__ inline uint64_t MemberCountSlice(uint32_t aiv) const
+{
+    return (uint64_t)info_.aivNum * countSlicePadded_ + (uint64_t)info_.aivNum * packetSlicePadded_ +
+           (uint64_t)aiv * memberCountSlicePadded_;
+}
+
+__aicore__ inline uint64_t MaxRowsScratch(uint32_t aiv) const
+{
+    const uint32_t aivNum = info_.aivNum == 0U ? 1U : info_.aivNum;
+    const uint64_t counters =
+        static_cast&lt;uint64_t&gt;(aivNum) * (countSlicePadded_ + packetSlicePadded_ + memberCountSlicePadded_);
+    return counters + static_cast&lt;uint64_t&gt;(aiv) * kMaxRowsScratchStride;
+}
+
+__aicore__ inline uint32_t AlignWorkspaceElements(uint32_t elements) const
+{
+    constexpr uint32_t elementsPerBlock = CACHE_LINE_ISOLATION_BYTES / sizeof(int32_t);
+    return (elements + elementsPerBlock - 1U) / elementsPerBlock * elementsPerBlock;
+}
+</code></pre>
+<h3>13.4.1 布局：四个区顺序排布</h3>
+<p>workspace 的 int32 元素布局（每个 AIV 一片）：</p>
+<pre><code>
+区 1（count）      : AIV0[countSlicePadded_] | AIV1[...] | ... | AIV47[...]
+区 2（packet）     : 接在区 1 之后，48 × packetSlicePadded_
+区 3（memberCount）: 接在区 2 之后，48 × memberCountSlicePadded_
+区 4（MaxRows）    : 接在区 3 之后，48 × kMaxRowsScratchStride(32)
+</code></pre>
+<li><code>CountSlice(aiv) = aiv·countSlicePadded_</code></li>
+<li><code>PacketSlice(aiv) = 48·countSlicePadded_ + aiv·packetSlicePadded_</code></li>
+<li><code>MemberCountSlice(aiv) = 48·countSlicePadded_ + 48·packetSlicePadded_ + aiv·memberCountSlicePadded_</code></li>
+<li><code>MaxRowsScratch(aiv) = 48·(countSlicePadded_+packetSlicePadded_+memberCountSlicePadded_) + aiv·32</code></li>
+<p><b>为什么分四区而不是每核一个连续块？</b> 归约（ReduceLocalCounts）需要对<b>同一逻辑槽的 48 个 AIV 值求和</b>（<code>srcOffset+i + p·sourceStride</code>，p 遍历 AIV）。把 48 个 AIV 的相同槽位排成 stride 相同的列，归约就是"按 stride 步进扫描列"；而 MaxRowsScratch 是<b>每核独立只写自己的</b>（13.18 的 localMaxRows），放最前面会破坏列排布，放最后单独按 32 元素 stride 排布。</p>
+<h3>13.4.2 数值（bs=64 工作例）</h3>
+<table>
+<tr><th>切片</th><th>未对齐</th><th>padded</th><th>48 AIV 总元素</th><th>总字节</th></tr>
+<tr><td>countSlice</td><td>256</td><td>256</td><td>12288</td><td>49152</td></tr>
+<tr><td>packetSlice</td><td>2</td><td>32</td><td>1536</td><td>6144</td></tr>
+<tr><td>memberCountSlice</td><td>2（=packetSlice）</td><td>32</td><td>1536</td><td>6144</td></tr>
+<tr><td>前三区合计</td><td>—</td><td>—</td><td>15360</td><td>61440</td></tr>
+<tr><td>MaxRowsScratch</td><td>32×48=1536</td><td>—</td><td>1536</td><td>6144</td></tr>
+</table>
+<p><b>workspace 计数器区总字节 = 61440 + 6144 = 67584 B</b>，与 12 章 tiling 的 <code>counterBytes=67584</code> 完全一致（已证实）。这解释了 tiling 里 <code>SYSTEM_NEED_WORKSPACE + AlignUp64(counterBytes)</code> 的 counterBytes 构成。</p>
+<p><b><code>aivNum</code> 为什么用 <code>info_.aivNum == 0U ? 1U : info_.aivNum</code>？</b> 防御 tiling data 未正确填充时 aivNum=0 导致除零/空循环。tiling 正常值为 <code>GetCoreNumAiv()</code>=48（12 章已证实）。</p>
+<h3>13.4.3 <code>AlignWorkspaceElements</code>：按 128B（32 元素）向上对齐</h3>
+<pre><code>
+return (elements + 32 - 1U) / 32U * 32U;   // 等价展开
+</code></pre>
+<li><code>elementsPerBlock = 128B/4B = 32</code>。</li>
+<li>代入：<code>AlignWorkspaceElements(256)=256</code>、<code>AlignWorkspaceElements(2)=32</code>。</li>
+<li>理由同 13.3.2：<b>每核一片独占 cache line</b>，避免 48 核写入互踩。</li>
+<hr>
+<h2 id="13.5">13.5 Cleanup（L262-303）：plan 归零与计数片初始化</h2>
+<pre><code>
+const uint32_t aiv = GetBlockIdx();
+const uint32_t aivNum = info_.aivNum == 0U ? 1U : info_.aivNum;
+const uint64_t packetSlotElements = static_cast&lt;uint64_t&gt;(info_.maxBs) * info_.serverNum;
+const uint32_t packetSlotBegin = info_.packetSlotOffset;
+const uint32_t packetSlotEnd = packetSlotBegin + static_cast&lt;uint32_t&gt;(packetSlotElements);
+const uint32_t dataBegin = HeaderElements();
+const uint32_t dataEnd = info_.planElements;
+const uint32_t dataSize = dataEnd - dataBegin;
+const uint32_t begin = dataBegin + static_cast&lt;uint32_t&gt;(static_cast&lt;uint64_t&gt;(dataSize) * aiv / aivNum);
+const uint32_t end = dataBegin + static_cast&lt;uint32_t&gt;(static_cast&lt;uint64_t&gt;(dataSize) * (aiv + 1U) / aivNum);
+DrainPoint(201U, begin);
+
+// Clear all ordinary plan metadata except packetSlot, whose sentinel
+// value is INVALID_SLOT rather than zero.
+if (begin &lt; packetSlotBegin) {
+    FillPlanRange(begin, min(end, packetSlotBegin), 0);
+}
+if (end &gt; packetSlotEnd) {
+    const uint32_t zeroBegin = begin &gt; packetSlotEnd ? begin : packetSlotEnd;
+    FillPlanRange(zeroBegin, end, 0);
+}
+DrainPoint(202U, end);
+
+// Initialize each AIV's private reduction slices before route building.
+ZeroWorkspaceRange(workspace_ + CountSlice(aiv), countSlicePadded_);
+ZeroWorkspaceRange(workspace_ + PacketSlice(aiv), packetSlicePadded_);
+ZeroWorkspaceRange(workspace_ + MemberCountSlice(aiv), memberCountSlicePadded_);
+cacheReadInvalidate(reinterpret_cast&lt;__gm__ uint8_t *&gt;(workspace_ + CountSlice(aiv)),
+                    static_cast&lt;uint64_t&gt;(countSlicePadded_) * sizeof(int32_t));
+cacheReadInvalidate(reinterpret_cast&lt;__gm__ uint8_t *&gt;(workspace_ + PacketSlice(aiv)),
+                    static_cast&lt;uint64_t&gt;(packetSlicePadded_) * sizeof(int32_t));
+cacheReadInvalidate(reinterpret_cast&lt;__gm__ uint8_t *&gt;(workspace_ + MemberCountSlice(aiv)),
+                    static_cast&lt;uint64_t&gt;(memberCountSlicePadded_) * sizeof(int32_t));
+
+// packetSlot is initialized independently because zero is a valid slot.
+const uint32_t packetBegin = static_cast&lt;uint32_t&gt;(packetSlotElements * aiv / aivNum);
+const uint32_t packetEnd = static_cast&lt;uint32_t&gt;(packetSlotElements * (aiv + 1U) / aivNum);
+FillPlanRange(packetSlotBegin + packetBegin, packetSlotBegin + packetEnd, INVALID_SLOT);
+DrainPoint(203U, packetEnd);
+</code></pre>
+<h3>13.5.1 为什么要归零 plan？</h3>
+<p>plan 是<b>持久 GM 元数据</b>（跨调用复用，见 09 章）。本次调用只有 <code>bs=64</code> 个 token，而 plan 按 <code>maxBs=64</code> 容量构建；若某些 slot 本次没被填，残留的旧数据会被 dispatch kernel 误读。所以每次调用先清零，再按需填。</p>
+<h3>13.5.2 数据段均分（48 核并行清零）</h3>
+<li><code>packetSlotElements = maxBs·serverNum = 64·2 = 128</code>（packetSlot 区大小，见 09 章）。</li>
+<li><code>packetSlotBegin = packetSlotOffset = 36</code>，<code>packetSlotEnd = 36+128 = 164</code>。</li>
+<li><code>dataBegin = HeaderElements() = 32</code>（plan 头 32 个 int32，不清零，InitPlanHeader 会重写）。</li>
+<li><code>dataEnd = planElements = 73684</code>，<code>dataSize = 73652</code>。</li>
+<li>每核分得 <code>[begin, end)</code>：<code>begin = 32 + 73652·aiv/48</code>，<code>end = 32 + 73652·(aiv+1)/48</code>（整数除法，后核略多 1 个元素）。</li>
+<p><b>为什么从 32 开始而不是 0？</b> 头 32 个 int32 是 PlanHeader，AIV0 在阶段 2 会全部重写，这里清零是浪费；而且头里有 magic/version 等固定值，不归零更安全（避免半清空状态被误读）。</p>
+<h3>13.5.3 packetSlot 的哨兵值 <code>INVALID_SLOT = -1</code></h3>
+<p>注释（L298）是关键：<b>0 是合法 slot</b>（token 0 的 slot 就是 0），所以不能用 0 做"空"标记，必须用 <code>-1</code>。因此 packetSlot 区<b>跳过</b>普通清零，单独用 <code>FillPlanRange(..., INVALID_SLOT)</code> 填。</p>
+<li><code>packetBegin = 128·aiv/48</code>、<code>packetEnd = 128·(aiv+1)/48</code>：128 个 slot 均分到 48 核（每核 2-3 个）。</li>
+<li>普通区 [36,164) 恰好被"掐掉"：<code>begin&lt;36</code> 的核清 [begin,36)，<code>end&gt;164</code> 的核清 [164,end)。由于 aiv=0 的 begin=32、aiv=47 的 end=73684，两边都覆盖得到。</li>
+<h3>13.5.4 计数片清零 + cacheReadInvalidate</h3>
+<li><code>ZeroWorkspaceRange</code> 把本核三个计数片写 0（每个整片，含 padding——padding 区域也必须归零，否则归约时按 stride 取列会读到垃圾）。</li>
+<li>随后 <code>cacheReadInvalidate</code> 三个片：<b>让本核 L2 对该 GM 区域失效</b>，确保后续读取（BuildLocalRoutePlanParallel 的 <code>counts[target]++</code>）看到的是刚写回的值，而不是过期的 cache。这是多核共享 GM 时典型的"写后失效再读"模式。</li>
+<h3>13.5.5 数值小结（bs=64）</h3>
+<table>
+<tr><th>量</th><th>值</th></tr>
+<tr><td>dataBegin / dataEnd / dataSize</td><td>32 / 73684 / 73652</td></tr>
+<tr><td>packetSlotBegin / End</td><td>36 / 164</td></tr>
+<tr><td>packetSlotElements</td><td>128</td></tr>
+<tr><td>aiv0 的 [begin,end)</td><td>[32, 32+73652/48) = [32, 1566)</td></tr>
+</table>
+<hr>
+<h2 id="13.6">13.6 InitPlanHeader（L363-405）：AIV0 写 plan 头</h2>
+<pre><code>
+if (GetBlockIdx() != 0U) {
+    return;
+}
+auto *h = (__gm__ PlanHeader *)plan_;
+h-&gt;magic = PLAN_MAGIC;
+h-&gt;version = PLAN_VERSION;
+h-&gt;epochLo = (uint32_t)info_.epoch;
+h-&gt;epochHi = (uint32_t)(info_.epoch &gt;&gt; 32U);
+h-&gt;bs = info_.bs;
+h-&gt;maxBs = info_.maxBs;
+h-&gt;validRounds = info_.validRounds;
+h-&gt;hiddenSize = info_.h;
+h-&gt;topk = info_.k;
+h-&gt;expertNum = info_.moeExpertNum;
+h-&gt;worldSize = info_.epWorldSize;
+h-&gt;serverNum = info_.serverNum;
+h-&gt;ranksPerServer = info_.ranksPerServer;
+h-&gt;rankId = info_.epRankId;
+h-&gt;rankInServer = info_.rankInServer;
+h-&gt;physicalRounds = info_.physicalRounds;
+h-&gt;slotsPerServer = info_.slotsPerServer;
+h-&gt;recordStrideBytes = info_.recordStride;
+h-&gt;packetCountOffset = info_.packetCountOffset;
+h-&gt;dispatchMemberCountOffset = info_.dispatchMemberCountOffset;
+h-&gt;packetSlotOffset = info_.packetSlotOffset;
+h-&gt;expertCountOffset = info_.expertCountOffset;
+h-&gt;localExpertOffset = info_.localExpertOffset;
+h-&gt;localExpertCountOffset = info_.localExpertCountOffset;
+h-&gt;packetDescOffset = info_.packetDescOffset;
+h-&gt;memberDescOffset = info_.memberDescOffset;
+h-&gt;totalElements = info_.planElements;
+h-&gt;globalCombineRows = 0U;
+h-&gt;reserved[0] = 0U; h-&gt;reserved[1] = 0U; h-&gt;reserved[2] = 0U; h-&gt;reserved[3] = 0U;
+StoreInt32(total_, 0);
+cacheWriteThrough(reinterpret_cast&lt;__gm__ uint8_t *&gt;(h), sizeof(PlanHeader));
+DrainPoint(301U, static_cast&lt;uint32_t&gt;(info_.planElements));
+</code></pre>
+<h3>13.6.1 为什么只 AIV0？</h3>
+<p>PlanHeader 是<b>每个 rank 只有一份</b>的全局元数据，多核写同一块会导致竞争，且内容与 AIV 无关（全是拓扑/容量常量）。只让 AIV0 写，其余核直接返回。</p>
+<h3>13.6.2 字段逐一</h3>
+<table>
+<tr><th>字段</th><th>来源</th><th>用途（下游谁读）</th></tr>
+<tr><td><code>magic</code></td><td><code>PLAN_MAGIC=0x4C4D4F45</code>（"LMOE"）</td><td>dispatch/combine 校验 plan 是否本协议生成（09 章）</td></tr>
+<tr><td><code>version</code></td><td><code>PLAN_VERSION=26</code></td><td>下游拒绝不兼容版本</td></tr>
+<tr><td><code>epochLo/Hi</code></td><td><code>info_.epoch</code> 高/低 32 位</td><td>区分执行批次，flag/record 防复用冲突</td></tr>
+<tr><td><code>bs</code></td><td>本次 token 数</td><td>dispatch 循环上界</td></tr>
+<tr><td><code>maxBs</code></td><td>容量</td><td>各 section 大小计算</td></tr>
+<tr><td><code>validRounds</code></td><td>physicalRounds（tiling 保证）</td><td>下游轮数</td></tr>
+<tr><td><code>hiddenSize</code></td><td><code>info_.h</code> = 7168</td><td>dispatch 记录字节数（h×2）</td></tr>
+<tr><td><code>topk</code></td><td><code>info_.k</code> = 8</td><td>member 上界（防御校验）</td></tr>
+<tr><td><code>expertNum/worldSize/serverNum/ranksPerServer</code></td><td>tiling</td><td>下游布局</td></tr>
+<tr><td><code>rankId/rankInServer</code></td><td>tiling</td><td>本 rank 身份</td></tr>
+<tr><td><code>physicalRounds</code></td><td>tiling =1</td><td>计数区布局</td></tr>
+<tr><td><code>slotsPerServer</code></td><td>= maxBs</td><td>packet 槽位数</td></tr>
+<tr><td><code>recordStrideBytes</code></td><td><code>info_.recordStride</code> = 14400</td><td>dispatch batch 内 token 记录跨度</td></tr>
+<tr><td>8 个 Offset</td><td><code>info_</code> 对应字段</td><td><b>下游拿到的是 tiling 算好的偏移</b>，与 09 章 plan 布局一致</td></tr>
+<tr><td><code>totalElements</code></td><td><code>info_.planElements</code> = 73684</td><td>host/dispatch 校验 plan 张量长度</td></tr>
+<tr><td><code>globalCombineRows</code></td><td>先 0，阶段 13 填</td><td>combine 的全局行数</td></tr>
+</table>
+<h3>13.6.3 <code>StoreInt32(total_, 0)</code> 与 <code>cacheWriteThrough</code></h3>
+<li><code>total_</code>（expertTotalCount 输出，长度 1）先清零，阶段 13 写真实总和。</li>
+<li><code>cacheWriteThrough(h, sizeof(PlanHeader))</code>：把 PlanHeader 128B <b>直写</b>到 GM，确保后续 dispatch kernel（另一算子实例，可能另一核）读到的是最新值，而不是留在 L2 里的脏行。<b>凡是"本 kernel 写完、别人要读"的 GM 数据，都以 cacheWriteThrough/cacheReadInvalidate 收尾</b>——这是整个文件贯穿的模式。</li>
+<h3>13.6.4 PlanHeader 填充了 28 个字段（32-4 reserved=28 字段），行号 L370-401 一一对应 09 章 PlanHeader 结构体（32×u32=128B），两个 <code>static_assert</code>（<code>sizeof(PlanHeader)==32*4</code>、<code>offsetof(DispatchBatchMeta,...)</code>）在 plan.h 里锁死 ABI（已证实）。</h3>
+<hr>
+<h2 id="13.7">13.7 BuildLocalRoutePlanParallel（L407-487）：本地路由表构建</h2>
+<p>这是<b>最核心的路由数据产生阶段</b>：每个 token 的每个 topk 选择，被翻译成"发给哪个 server、占哪个 packet、是第几个 member"。</p>
+<h3>13.7.0 角色定义（贯穿 6-12 阶段）</h3>
+<p>先厘清三个身份，因为后续阶段全部围绕它们：</p>
+<li><b>owner（拥有者）</b>：本 server 内，rank 拥有 <code>localExperts_=8</code> 个专家（编号 <code>rankInServer·8 .. rankInServer·8+7</code>），负责算这些专家收多少行。</li>
+<li><b>proxy（转发者）</b>：为<b>另一台 server 的同号卡</b>转发计数/行基。rank <code>r</code> 在 server <code>s</code> 的同号卡是 <code>s·rps + r</code>。</li>
+<li>每个 rank <b>同时</b>是 owner（自己的专家）和 proxy（别人的同号卡）。</li>
+<h3>13.7.1 初始化（L409-421）</h3>
+<pre><code>
+const uint32_t aiv = GetBlockIdx();
+const uint32_t n = info_.aivNum == 0U ? 1U : info_.aivNum;
+const uint32_t begin = info_.bs * aiv / n;
+const uint32_t end = info_.bs * (aiv + 1U) / n;
+
+auto *counts = workspace_ + CountSlice(aiv);    // 本AIV内：发给每个expert的member数量
+auto *packets = workspace_ + PacketSlice(aiv);  // 本AIV内：发给每个server的packet数量
+auto *memberCounts = workspace_ + MemberCountSlice(aiv); // 本AIV内：发给每个server的member数量
+const uint32_t descScratch = 0U;
+const uint32_t descStride = CamMoeLayered::AlignUp(PacketElements(), kUbCopyAlignmentElements); // AlignUp(4,8)=8
+const uint32_t memberScratch = info_.serverNum * descStride;   // 2*8 = 16
+const uint32_t memberScratchStride = CamMoeLayered::AlignUp(MemberElements(), kUbCopyAlignmentElements); // AlignUp(3,8)=8
+const uint32_t packetSlotScratch = memberScratch + memberScratchStride; // 16+8 = 24
+</code></pre>
+<li>token 区间 <code>[begin,end)</code>：48 核均分 64 个 token（每核 1-2 个）。<code>begin=64·aiv/48</code>。</li>
+<li>三个 GM 计数片指针：counts（按专家 256）、packets（按 server 2）、memberCounts（按 server 2）。</li>
+<li><b>UB 内 scratch 布局</b>（<code>initUb_</code>，15360 元素）：</li>
+<table>
+<tr><th>偏移（int32）</th><th>用途</th></tr>
+<tr><td>0-15</td><td>2 个 SourcePacketDesc 的现场（每个 8 个 int32：descStride=8，4 个有效 + 4 个 pad）</td></tr>
+<tr><td>16-23</td><td>member 现场（3 个 int32：expertId/expertRow/topkSlot + 5 pad）</td></tr>
+<tr><td>24-25</td><td>packetSlotScratch（每 server 一个 token 槽）</td></tr>
+</table>
+<li><code>descStride=AlignUp(4,8)=8</code>：SourcePacketDesc 4 个有效 int32，但 CopyUbToPlan 的 DataCopyPad 读侧要求 32B 对齐，所以每个 desc 占 8 个 int32（32B）。</li>
+<li><code>memberScratchStride=AlignUp(3,8)=8</code>：MemberDesc 3 个有效 int32，同样对齐到 8。</li>
+<h3>13.7.2 每 token 初始化描述区（L423-434）</h3>
+<pre><code>
+for (uint32_t token = begin; token &lt; end; ++token) {
+    if ((token &amp; 63U) == 0U) {
+        DrainPoint(402U, token);
+    }
+    for (uint32_t target = 0U; target &lt; info_.serverNum; ++target) {
+        const uint32_t desc = descScratch + target * descStride;
+        initUb_-&gt;SetValue(desc, static_cast&lt;int32_t&gt;(token));   // 源 token
+        initUb_-&gt;SetValue(desc + 1U, 0);                        // memberBegin（发给该server的member偏移）
+        initUb_-&gt;SetValue(desc + 2U, 0);                        // memberCount（发给该server的member数量）
+        initUb_-&gt;SetValue(desc + 3U, 0);                        // dispatchOrdinal（发给该server的packet偏移）
+        initUb_-&gt;SetValue(packetSlotScratch + target, INVALID_SLOT); // 记录要给哪些server发送数据
+    }
+    ...
+</code></pre>
+<li>每 token 有 <code>serverNum=2</code> 个潜在 packet（目标 server 0 和 1），对应 2 个 desc 现场。</li>
+<li>desc[0]=token（源 token id），desc[1..3] 先置 0，后面按命中情况填充。</li>
+<li><code>packetSlotScratch[target]=INVALID_SLOT</code>：默认"不发给该 server"；若该 token 有成员去 target server，则改写为 token。</li>
+<h3>13.7.3 topk 遍历与成员落表（L436-467）</h3>
+<pre><code>
+for (uint32_t topkSlot = 0; topkSlot &lt; info_.k; ++topkSlot) {
+    const int32_t expert = topk_[(uint64_t)token * info_.k + topkSlot];
+    if (expert == INVALID_SLOT) {
+        continue;
+    }
+    const uint32_t expertId = static_cast&lt;uint32_t&gt;(expert);
+    if (expertId &gt;= info_.moeExpertNum) {
+        continue;   // 防御：越界 expert 会被丢弃
+    }
+    const uint32_t target = expertId / expertsPerServer_;  // 目标server
+    const uint32_t packet = target * info_.slotsPerServer + token;
+    const uint32_t desc = descScratch + target * descStride;
+    const uint32_t member = static_cast&lt;uint32_t&gt;(initUb_-&gt;GetValue(desc + 2U));
+    if (member == 0U) {
+        initUb_-&gt;SetValue(desc + 1U, static_cast&lt;int32_t&gt;(memberCounts[target]));
+        initUb_-&gt;SetValue(desc + 3U, static_cast&lt;int32_t&gt;(packets[target]++));
+    }
+    initUb_-&gt;SetValue(desc + 2U, static_cast&lt;int32_t&gt;(member + 1U));
+    memberCounts[target]++;
+    const uint32_t mb = info_.memberDescOffset + (packet * info_.k + member) * MemberElements();
+    const uint32_t ordinal = counts[expertId]++;
+    initUb_-&gt;SetValue(memberScratch, expert);                              // 专家id
+    initUb_-&gt;SetValue(memberScratch + 1U, static_cast&lt;int32_t&gt;(ordinal));  // 发给该expert的member偏移
+    initUb_-&gt;SetValue(memberScratch + 2U, static_cast&lt;int32_t&gt;(topkSlot)); // topk id
+    CopyUbToPlan(mb, *initUb_, sizeof(MemberDesc), memberScratch);
+    initUb_-&gt;SetValue(packetSlotScratch + target, static_cast&lt;int32_t&gt;(token));
+}
+</code></pre>
+<p>逐行拆解：</p>
+<ol>
+<li><b>读取 expert</b>：<code>topk_[(u64)token·k + topkSlot]</code>。topk_idx 是 <code>[bs, k]</code> 的 int32 矩阵，<code>expert</code> 是第 token 行第 topkSlot 列的专家 id。</li>
+<li><b>两个跳过</b>：</li>
+<ul>
+<li><code>expert == INVALID_SLOT(-1)</code>：该 topk 槽是填充符（不是合法专家），跳过。</li>
+<li><code>expertId &gt;= moeExpertNum</code>：注释（L442-445）说明这是<b>设备输入</b>，越界 id 会导致 <code>packetSlotScratch+target</code> 与 GM 计数片越界索引，必须防御。</li>
+<ol>
+<li><b>target = expertId / expertsPerServer_</b>：<code>expertsPerServer_=128</code>，所以 expert 0-127 → server 0，128-255 → server 1。<b>这是 expert→server 的映射</b>（09 章：目标 server = expert/128）。</li>
+<li><b>packet = target·slotsPerServer + token</b>：目标 server 内，token 的 packet 槽号。<code>slotsPerServer=maxBs=64</code>，所以 server 0 的 packet 0-63 对应 token 0-63，server 1 的 packet 64-127 对应 token 0-63。<b>每个 token 每 server 最多占一个 packet</b>（9 章：<code>packetSlot[bs][server]</code> 矩阵，物理上 <code>[maxBs·serverNum]</code>）。</li>
+<li><b>member 计数</b>：<code>member=desc[2]</code> 是当前 token 已累积的 member 数。<b><code>member==0</code> 表示这是该 packet 的第一个 member</b>，此时才锁定 desc[1]（memberBegin=本 AIV 内该 server 已累积的 member 数 <code>memberCounts[target]</code>）与 desc[3]（dispatchOrdinal=本 AIV 内该 server 已累积的 packet 数 <code>packets[target]++</code>，自增）。之后的 member 沿用同一 begin/ordinal。</li>
+<li><b>desc[2]=member+1</b>、<code>memberCounts[target]++</code>：更新本次计数。</li>
+<li><b>mb = memberDescOffset + (packet·k + member)·3</b>：member 描述符地址。<b>每个 packet 固定有 k=8 个 member 槽</b>（9 章：memberDesc <code>[maxBs·serverNum][k]</code>），<code>packet·8+member</code> 是全局唯一槽号。代入：<code>mb = 948 + (packet·8+member)·3</code>。</li>
+<li><b>ordinal = counts[expertId]++</b>：该专家在本 AIV 内已收到的 member 数，作为本 member 的<b>局部行号</b>（阶段 13 会加上全局基址）。注意 counts 下标是<b>专家 id（全局 0-255）</b>，不是本地专家——因为 <code>countSlice_=serverNum·expertsPerServer=256</code> 正好覆盖全部专家。</li>
+<li><b>memberScratch 三字段 + CopyUbToPlan(mb, ..., 12B, memberScratch)</b>：把 MemberDesc{expertId, expertRow(=ordinal), topkSlot} 从 UB 偏移 16 拷到 plan 的 mb 处。MemberDesc 12B（3×int32，已证实）。</li>
+<li><b>packetSlotScratch[target]=token</b>：标记该 token 会给 target server 发包。</li>
+<h3>13.7.4 每 token 收尾（L468-477）</h3>
+<pre><code>
+for (uint32_t target = 0U; target &lt; info_.serverNum; ++target) {
+    const uint32_t desc = descScratch + target * descStride;
+    if (initUb_-&gt;GetValue(desc + 2U) &gt; 0) {
+        const uint32_t packet = target * info_.slotsPerServer + token;
+        CopyUbToPlan(info_.packetDescOffset + packet * PacketElements(), *initUb_, sizeof(SourcePacketDesc), desc);
+    }
+}
+CopyUbToPlan(info_.packetSlotOffset + token * info_.serverNum, *initUb_, info_.serverNum * sizeof(int32_t),
+             packetSlotScratch);
+</code></pre>
+<ul>
+<li>若 desc[2]&gt;0（该 packet 确实有成员），把完整的 SourcePacketDesc 16B 从 UB 拷到 <code>packetDescOffset + packet·4</code>。代入：<code>packetDescOffset=436</code>，server0/token0 在 436，server1/token0 在 436+64·4=692。</li>
+<li>packetSlot 行拷贝：<code>packetSlotOffset + token·serverNum</code>（=36+token·2）处写两个 int32（两 server 的 slot=token 或 -1）。SourcePacketDesc 各字段定义见 09 章（sourceToken/memberBegin/memberCount/dispatchOrdinal）。</li>
+<h3>13.7.5 计数片写回（L480-485）</h3>
+<pre><code>
+cacheWriteThrough((__gm__ uint8_t *)counts, countSlicePadded_ * sizeof(int32_t));
+cacheWriteThrough((__gm__ uint8_t *)packets, packetSlicePadded_ * sizeof(int32_t));
+cacheWriteThrough((__gm__ uint8_t *)memberCounts, memberCountSlicePadded_ * sizeof(int32_t));
+</code></pre>
+<p>三个计数片<b>直写回 GM</b>，阶段 4 的归约才能跨 AIV 求和。注意这里也把 padding 区域直写（虽然值恒 0，保证 cache 一致性）。</p>
+<h3>13.7.6 工作例（bs=64，取 token=0、k=8）</h3>
+<p>假设 token 0 的 topk 选择为 <code>[5, 130, 200, -1, -1, -1, -1, -1]</code>（8 槽，后 5 个为填充 -1）：</p>
+<table>
+<tr><th>topkSlot</th><th>expert</th><th>target</th><th>动作</th></tr>
+<tr><td>0</td><td>5</td><td>0</td><td>packet=0；member=0 → desc[1]=memberCounts<a href="0">0</a>、desc[3]=packets<a href="0">0</a>→1；desc[2]=1；memberCounts[0]=1；mb=948；ordinal=counts[5]++(0)；MemberDesc{5,0,0} 写 plan@948</td></tr>
+<tr><td>1</td><td>130</td><td>1</td><td>packet=64；member=0 → desc[1]=memberCounts<a href="0">1</a>、desc[3]=packets<a href="0">1</a>→1；desc[2]=1；memberCounts[1]=1；mb=948+(64·8+0)·3=2484；ordinal=counts[130]++(0)；MemberDesc{130,0,1} 写 plan@2484</td></tr>
+<tr><td>2</td><td>200</td><td>1</td><td>packet=64；member=desc[2]=1 → desc[2]=2；memberCounts[1]=2；mb=2484+3=2487；ordinal=counts[200]++(0)；MemberDesc{200,0,2} 写 plan@2487</td></tr>
+<tr><td>3-7</td><td>-1</td><td>—</td><td>跳过</td></tr>
+</table>
+<p>token 0 收尾：server0 的 desc[2]=1&gt;0 → SourcePacketDesc{token=0, memberBegin=0, memberCount=1, ordinal=0} 写 plan@436；server1 的 desc[2]=2&gt;0 → SourcePacketDesc{0, 0, 2, 0} 写 plan@692；packetSlot 行写 <code>[0, 0]</code>（两 server 都收 token 0）。</p>
+<p><b>注意</b>：<code>counts</code>/<code>packets</code>/<code>memberCounts</code> 是本 AIV 私有计数，只反映本 AIV 分到的 token；阶段 4 会跨 AIV 归约并重排 member 顺序。</p>
+<hr>
+<h2 id="13.8">13.8 通用搬运/存储工具（L198-260）</h2>
+<p>这 6 个工具是"最小可复用原语"，几乎每个阶段都用。逐一看为什么这样实现。</p>
+<h3>13.8.1 ZeroWorkspaceRange（L198-211）</h3>
+<pre><code>
+__aicore__ inline void ZeroWorkspaceRange(__gm__ int32_t *dst, uint32_t elements)
+{
+    if (elements == 0U) {
+        return;
+    }
+    Duplicate(*initUb_, 0, kInitTileElements);
+    for (uint32_t offset = 0; offset &lt; elements; offset += kInitTileElements) {
+        const uint32_t count = min(kInitTileElements, elements - offset);
+        GlobalTensor&lt;int32_t&gt; dstTensor;
+        dstTensor.SetGlobalBuffer(dst + offset);
+        DataCopy(dstTensor, *initUb_, count);
+    }
+    SyncFunc&lt;HardEvent::MTE3_S&gt;();
+}
+</code></pre>
+<li>把 <code>initUb_</code> 全片 <code>Duplicate</code> 成 0（一次），再按 60KB 瓦片 <code>DataCopy</code> 到 GM。<b>一次 Duplicate + 多次 DataCopy</b> 比每片都 Duplicate 省 V 单元指令。</li>
+<li><code>DataCopy</code>（非 Pad）要求 60KB 对齐边界，count=15360 是 60KB/4 的整数倍，满足。</li>
+<li>结尾 <code>MTE3_S</code>：等 MTE3（GM 写）全部完成才返回，保证调用方后续的 cacheReadInvalidate 有意义。</li>
+<h3>13.8.2 FillPlanRange（L213-225）</h3>
+<pre><code>
+__aicore__ inline void FillPlanRange(uint32_t begin, uint32_t end, int32_t value)
+{
+    for (uint32_t offset = begin; offset &lt; end;) {
+        const uint32_t count = min(kInitTileElements, end - offset);
+        Duplicate(*initUb_, value, count);
+        GlobalTensor&lt;int32_t&gt; dst;
+        dst.SetGlobalBuffer(plan_ + offset);
+        DataCopyPad(dst, *initUb_,
+                    DataCopyExtParams{1U, static_cast&lt;uint32_t&gt;(count * sizeof(int32_t)), 0U, 0U, 0U});
+        SyncFunc&lt;HardEvent::MTE3_S&gt;();
+        offset += count;
+    }
+}
+</code></pre>
+<li>与 ZeroWorkspaceRange 的区别：目标固定是 <code>plan_</code>，且用 <b>DataCopyPad</b>（允许任意 GM 偏移，不要求对齐边界——plan 的 section 偏移如 36、164 不是 60KB 对齐）。</li>
+<li><b>每片都 <code>Duplicate</code> + <code>MTE3_S</code></b>：因为 value 可任意（0 或 -1），且 plan 各 section 偏移不对齐，必须逐片同步。用 Pad 时源 32B 对齐由 Duplicate 保证。</li>
+<h3>13.8.3 CopyPlanToUb（L227-234）</h3>
+<pre><code>
+__aicore__ inline void CopyPlanToUb(uint32_t planOffset, LocalTensor&lt;int32_t&gt; &amp;ub, uint32_t bytes)
+{
+    GlobalTensor&lt;int32_t&gt; src;
+    src.SetGlobalBuffer(plan_ + planOffset);
+    DataCopyPad(ub, src, DataCopyExtParams{1U, bytes, 0U, 0U, 0U},
+                DataCopyPadExtParams&lt;int32_t&gt;{false, 0U, 0U, 0U});
+    SyncFunc&lt;HardEvent::MTE2_S&gt;();
+}
+</code></pre>
+<li>GM→UB 的窄读（4B/12B/16B），用 DataCopyPad 的 pad 参数 <code>{false,0,0,0}</code>（不做四角填充、不掩码）。<code>MTE2_S</code> 等 MTE2 读完。</li>
+<h3>13.8.4 CopyUbToPlan（L236-244）</h3>
+<pre><code>
+__aicore__ inline void CopyUbToPlan(uint32_t planOffset, LocalTensor&lt;int32_t&gt; &amp;ub, uint32_t bytes,
+                                    uint32_t ubOffset = 0U)
+{
+    SyncFunc&lt;HardEvent::S_MTE3&gt;();
+    GlobalTensor&lt;int32_t&gt; dst;
+    dst.SetGlobalBuffer(plan_ + planOffset);
+    DataCopyPad(dst, ub[ubOffset], DataCopyExtParams{1U, bytes, 0U, 0U, 0U});
+    SyncFunc&lt;HardEvent::MTE3_S&gt;();
+}
+</code></pre>
+<li>UB→GM 的窄写。<b>开头的 <code>S_MTE3</code> 是读侧要求</b>：DataCopyPad 的 UB 源必须与之前的 MTE2 活动同步（防止上一笔 MTE2 还在写这个 UB 地址）。结尾 <code>MTE3_S</code> 等写完成。</li>
+<li>这是<b>本文件最频繁的调用</b>（写 plan 的 desc/member/计数都在用它）。</li>
+<h3>13.8.5 StorePlanValue（L246-250）</h3>
+<pre><code>
+__aicore__ inline void StorePlanValue(uint32_t planOffset, int32_t value)
+{
+    initUb_-&gt;SetValue(0U, value);
+    CopyUbToPlan(planOffset, *initUb_, sizeof(int32_t));
+}
+</code></pre>
+<li>在 <code>initUb_[0]</code> 里放一个 int32，再经 CopyUbToPlan 写 4B。用 UB 中转而不是直接标量写 GM：<b>保证写序与 MTE 管线一致</b>，且对 GM 地址是统一走 MTE3（标量写会绕过 MTE 顺序，多核/多阶段下可能乱序）。</li>
+<h3>13.8.6 StoreInt32（L252-260）</h3>
+<pre><code>
+__aicore__ inline void StoreInt32(__gm__ int32_t *dst, int32_t value)
+{
+    initUb_-&gt;SetValue(0U, value);
+    SyncFunc&lt;HardEvent::S_MTE3&gt;();
+    GlobalTensor&lt;int32_t&gt; destination;
+    destination.SetGlobalBuffer(dst);
+    DataCopyPad(destination, *initUb_, DataCopyExtParams{1U, sizeof(int32_t), 0U, 0U, 0U});
+    SyncFunc&lt;HardEvent::MTE3_S&gt;();
+}
+</code></pre>
+<li>与 StorePlanValue 唯一区别：目标是<b>任意 GM 指针</b>（total_），而非 plan 内偏移。流程同：UB 中转 → S_MTE3 → DataCopyPad → MTE3_S。</li>
+<hr>
+<h2 id="13.9">13.9 ReduceWorkspaceRange 与 BuildPrefix（L305-361）</h2>
+<h3>13.9.1 ReduceWorkspaceRange（L305-345）：跨 48 核归约</h3>
+<pre><code>
+__aicore__ inline void ReduceWorkspaceRange(uint32_t dstOffset, uint32_t srcOffset, uint32_t elements,
+                                            uint64_t sourceBase, uint32_t sourceStride)
+{
+    if (elements == 0U) {
+        return;
+    }
+    const uint32_t aivNum = info_.aivNum == 0U ? 1U : info_.aivNum;
+    if (elements &lt; kDataCopyThreshold) {  // 小于阈值直接对GM进行读写
+        for (uint32_t i = 0; i &lt; elements; ++i) {
+            int32_t value = 0;
+            for (uint32_t p = 0; p &lt; aivNum; ++p) {
+                value += workspace_[sourceBase + static_cast&lt;uint64_t&gt;(p) * sourceStride + srcOffset + i];
+            }
+            reduceAccUb_-&gt;SetValue(i, value);
+        }
+        CopyUbToPlan(dstOffset, *reduceAccUb_, elements * sizeof(int32_t));
+        return;
+    }
+
+    for (uint32_t offset = 0; offset &lt; elements; offset += kReduceTileElements) {
+        const uint32_t count = min(kReduceTileElements, elements - offset);
+        Duplicate(*reduceAccUb_, 0, count);
+        for (uint32_t p = 0; p &lt; aivNum; ++p) {
+            GlobalTensor&lt;int32_t&gt; srcTensor;
+            srcTensor.SetGlobalBuffer(workspace_ + sourceBase + static_cast&lt;uint64_t&gt;(p) * sourceStride +
+                                      srcOffset + offset);
+            DataCopyExtParams copyParams{1U, static_cast&lt;uint32_t&gt;(count * sizeof(int32_t)), 0U, 0U, 0U};
+            DataCopyPadExtParams&lt;int32_t&gt; padParams{false, 0U, 0U, 0};
+            DataCopyPad(*reduceSrcUb_, srcTensor, copyParams, padParams);
+            SyncFunc&lt;HardEvent::MTE2_V&gt;();
+            Add(*reduceAccUb_, *reduceAccUb_, *reduceSrcUb_, count);
+            SyncFunc&lt;HardEvent::V_MTE2&gt;();
+        }
+        SyncFunc&lt;HardEvent::V_MTE3&gt;();
+        GlobalTensor&lt;int32_t&gt; dstTensor;
+        dstTensor.SetGlobalBuffer(plan_ + dstOffset + offset);
+        DataCopyExtParams copyParams{1U, static_cast&lt;uint32_t&gt;(count * sizeof(int32_t)), 0U, 0U, 0U};
+        DataCopyPad(dstTensor, *reduceAccUb_, copyParams);
+        SyncFunc&lt;HardEvent::MTE3_V&gt;();
+    }
+}
+</code></pre>
+<p><b>语义</b>：对"同一逻辑槽位"的 48 个 AIV 值求和（<code>sourceBase + p·sourceStride + srcOffset + i</code>，p 遍历 0..47），结果写 plan。</p>
+<p><b>为什么分两条路径？</b> 元素数 &lt;128 时（如 packet 计数只有 2 个元素），开 UB 流水（MTE2/V/MTE3 三角）的固定开销比直接标量读 48×2 次 GM 还大，所以走标量路径。≥128 时（expert 计数 256 个元素）走 UB 流水：60KB 瓦片（15360 元素）分片，每片先 <code>Duplicate(reduceAcc,0)</code>，再对每个 p：GM→UB(MTE2)→<code>Add</code>（V 单元）累加，最后 V→MTE3 把结果写 plan。</p>
+<p><b>同步细节</b>（每条都是硬性要求）：</p>
+<li><code>MTE2_V</code>：等 MTE2 读完 src 再启动 V 的 Add（读后算）。</li>
+<li><code>V_MTE2</code>：等 V 算完再启动下一片 MTE2 拷贝——<b>否则下一片数据会把上一片正在累加的 UB 覆盖</b>。</li>
+<li><code>V_MTE3</code>：等 V 完成再让 MTE3 把结果写 GM（算后写）。</li>
+<li><code>MTE3_V</code>：等 MTE3 写完再进入下一瓦片（避免累加器被复用冲突）。</li>
+<p><b>工作例（expert 计数，bs=64 满载）</b>：</p>
+<li>调用：<code>ReduceWorkspaceRange(expertCountOffset+expertBegin=164+…, expertBegin, expertEnd-expertBegin, 0, countSlicePadded_=256)</code>。</li>
+<li>逻辑：<code>result[i] = Σ_p workspace_[p·256 + i]</code>，i∈[0,256)。即 48 个 AIV 的 counts 片按专家槽求和。</li>
+<li>每个元素 48 次 GM 读（标量路径）或 48 次 DataCopyPad+Add（UB 路径）。</li>
+<h3>13.9.2 BuildPrefix（L347-361）：本 AIV 之前的累计量</h3>
+<pre><code>
+__aicore__ inline void BuildPrefix(LocalTensor&lt;int32_t&gt; &amp;prefixUb, uint32_t elements, uint64_t sourceBase,
+                                   uint32_t sourceStride, uint32_t aiv)
+{
+    Duplicate(prefixUb, 0, elements);
+    for (uint32_t p = 0U; p &lt; aiv; ++p) {
+        GlobalTensor&lt;int32_t&gt; source;
+        source.SetGlobalBuffer(workspace_ + sourceBase + static_cast&lt;uint64_t&gt;(p) * sourceStride);
+        DataCopyPad(*reduceSrcUb_, source,
+                    DataCopyExtParams{1U, static_cast&lt;uint32_t&gt;(elements * sizeof(int32_t)), 0U, 0U, 0U},
+                    DataCopyPadExtParams&lt;int32_t&gt;{false, 0U, 0U, 0U});
+        SyncFunc&lt;HardEvent::MTE2_V&gt;();
+        Add(prefixUb, prefixUb, *reduceSrcUb_, elements);
+        SyncFunc&lt;HardEvent::V_MTE2&gt;();
+    }
+}
+</code></pre>
+<li><b>前缀和语义</b>：<code>prefixUb[i] = Σ_{p&lt;aiv} workspace_[sourceBase + p·sourceStride + i]</code>，即<b>本 AIV 之前的</b>所有 AIV 在同一槽位的累计量。</li>
+<li><b>为什么是"之前的"？</b> 阶段 4 里，AIV 处理 token 区间 [begin,end)。要给该 token 的 member/packet 加"全局（跨 AIV）偏移"，必须加上比本 AIV 小的所有 AIV 的计数——前缀和刚好给出。例如 AIV3 处理 token 3-4，member 的全局偏移 = AIV0+1+2 的 memberCounts 之和。</li>
+<li><code>Duplicate(prefixUb,0,elements)</code> 清零后循环 p&lt;aiv 累加。注意：<b>本 AIV 自己的计数不加进去</b>（因为阶段 4 的 desc 里已经是本 AIV 内的相对偏移，而阶段 4 要把它改成全局偏移）。</li>
+<hr>
+<h2 id="13.10">13.10 ReduceLocalCounts（L489-577）：归约 + 全局偏移回填</h2>
+<p>这是阶段 4，作用是把 48 个 AIV 的私有计数合并成 plan 的全局计数，并给 packetDesc/memberDesc 补上全局偏移。</p>
+<h3>13.10.1 区间切分与三段归约（L491-520）</h3>
+<pre><code>
+const uint32_t packetElements = info_.serverNum;              // 2
+const uint32_t expertElements = packetElements * expertsPerServer_; // 256
+const uint32_t packetBegin = packetElements * aiv / n;
+const uint32_t packetEnd = packetElements * (aiv + 1U) / n;
+const uint32_t expertBegin = expertElements * aiv / n;
+const uint32_t expertEnd = expertElements * (aiv + 1U) / n;
+const uint32_t memberBegin = packetElements * aiv / n;
+const uint32_t memberEnd = packetElements * (aiv + 1U) / n;
+const uint64_t counterBytes = n * (countSlicePadded_ + packetSlicePadded_ + memberCountSlicePadded_) * sizeof(int32_t);
+
+cacheReadInvalidate(workspace_, counterBytes);
+cacheReadInvalidate(plan_ + packetDescOffset, serverNum * slotsPerServer * sizeof(SourcePacketDesc));
+cacheReadInvalidate(plan_ + memberDescOffset, serverNum * slotsPerServer * k * sizeof(MemberDesc));
+
+ReduceWorkspaceRange(packetCountOffset + packetBegin, packetBegin, packetEnd - packetBegin,
+                     n * countSlicePadded_, packetSlicePadded_);
+ReduceWorkspaceRange(dispatchMemberCountOffset + memberBegin, memberBegin, memberEnd - memberBegin,
+                     n * countSlicePadded_ + n * packetSlicePadded_, memberCountSlicePadded_);
+ReduceWorkspaceRange(expertCountOffset + expertBegin, expertBegin, expertEnd - expertBegin, 0U, countSlicePadded_);
+</code></pre>
+<p><b>三段归约各自在算什么</b>（与 13.4 的三个区一一对应）：</p>
+<table>
+<tr><th>归约</th><th>写 plan 位置</th><th>源（workspace）</th><th>内容</th></tr>
+<tr><td>packetCount</td><td><code>packetCountOffset+…</code>（32 起，2 个）</td><td><code>PacketSlice</code> 区，base=<code>48·256</code>，stride=32</td><td>本 rank 发给<b>每个目标 server</b> 的 packet 总数</td></tr>
+<tr><td>dispatchMemberCount</td><td><code>dispatchMemberCountOffset+…</code>（34 起，2 个）</td><td><code>MemberCountSlice</code> 区，base=<code>48·256+48·32</code>，stride=32</td><td>本 rank 发给<b>每个目标 server</b> 的 member 总数</td></tr>
+<tr><td>expertCount</td><td><code>expertCountOffset+…</code>（164 起，256 个）</td><td><code>CountSlice</code> 区，base=0，stride=256</td><td>本 rank 发给<b>每个专家</b>的 member 总数（256 个专家）</td></tr>
+</table>
+<li><b>三个 cacheReadInvalidate 为什么需要？</b> workspace 刚被阶段 3 用 cacheWriteThrough 直写回 GM；plan 的 desc 区是阶段 3 由 CopyUbToPlan 写的。本阶段<b>先让 L2 失效再读</b>，保证归约/读取看到的是真实 GM 值。packetDesc 区大小 = <code>2·64·16B=2048B</code>，memberDesc 区 = <code>2·64·8·12B=12288B</code>。</li>
+<h3>13.10.2 前缀表构建（L522-533）</h3>
+<pre><code>
+const uint32_t begin = info_.bs * aiv / n;
+const uint32_t end = info_.bs * (aiv + 1U) / n;
+if (begin == end) {
+    return;
+}
+BuildPrefix(*packetPrefixUb_, packetElements, n * countSlicePadded_, packetSlicePadded_, aiv);
+BuildPrefix(*memberPrefixUb_, packetElements, n * (countSlicePadded_ + packetSlicePadded_), memberCountSlicePadded_, aiv);
+BuildPrefix(*expertPrefixUb_, expertElements, 0U, countSlicePadded_, aiv);
+SyncFunc&lt;HardEvent::V_S&gt;();
+</code></pre>
+<li><b><code>begin==end</code> 直接 return</b>：当 48 整除 bs 的区间边界（如 bs 小到某核无 token）时，该核不需要回填 desc，直接返回（前面归约仍做了，因为归约是全 48 核分摊的）。</li>
+<li>三张前缀表（UB 里）：</li>
+<li><code>packetPrefixUb[target]</code> = 本 AIV 之前各 AIV 发给 target server 的 <b>packet</b> 数（区 2）。</li>
+<li><code>memberPrefixUb[target]</code> = 本 AIV 之前各 AIV 发给 target server 的 <b>member</b> 数（区 3）。</li>
+<li><code>expertPrefixUb[expert]</code> = 本 AIV 之前各 AIV 发给 expert 的 <b>member</b> 数（区 1，256 个槽）。</li>
+<li><code>V_S</code>：等 V 单元的 Add 全部完成后，标量才能读前缀表。</li>
+<h3>13.10.3 token 循环：packetDesc 全局化（L536-558）</h3>
+<pre><code>
+for (uint32_t token = begin; token &lt; end; ++token) {
+    for (uint32_t target = 0; target &lt; info_.serverNum; ++target) {
+        const uint32_t packet = target * info_.slotsPerServer + token;
+        CopyPlanToUb(packetDescOffset + packet * PacketElements(), *initUb_, sizeof(SourcePacketDesc));
+        const uint32_t memberCount = static_cast&lt;uint32_t&gt;(initUb_-&gt;GetValue(2U));
+        if (memberCount == 0) {
+            continue;
+        }
+        if (memberCount &gt; info_.k) {   // 防御：memberCount 必须 ≤ k
+            continue;
+        }
+        initUb_-&gt;SetValue(1U, initUb_-&gt;GetValue(1U) + memberPrefixUb_-&gt;GetValue(target));
+        initUb_-&gt;SetValue(3U, initUb_-&gt;GetValue(3U) + packetPrefixUb_-&gt;GetValue(target));
+        CopyUbToPlan(packetDescOffset + packet * PacketElements(), *initUb_, sizeof(SourcePacketDesc));
+
+        const uint32_t memberOffset = memberDescOffset + packet * info_.k * MemberElements();
+        const uint32_t memberBytes = memberCount * sizeof(MemberDesc);
+        CopyPlanToUb(memberOffset, *initUb_, memberBytes);
+        for (uint32_t m = 0U; m &lt; memberCount; ++m) {
+            const uint32_t memberUbOffset = m * MemberElements();
+            const uint32_t expert = static_cast&lt;uint32_t&gt;(initUb_-&gt;GetValue(memberUbOffset));
+            const int32_t localRow = initUb_-&gt;GetValue(memberUbOffset + 1U);
+            const uint32_t expertIndex = expert &lt; info_.moeExpertNum ? expert : 0U;  // clamp
+            initUb_-&gt;SetValue(memberUbOffset + 1U, localRow + expertPrefixUb_-&gt;GetValue(expertIndex));
+        }
+        CopyUbToPlan(memberOffset, *initUb_, memberBytes);
+    }
+}
+</code></pre>
+<li>从 plan 读回本 AIV 自己写的 SourcePacketDesc（token 在 [begin,end) 区间，desc 一定存在）。</li>
+<li><code>memberCount==0</code>：该 token 没给 target server 发成员，跳过。</li>
+<li><code>memberCount &gt; k</code>（防御，注释 L547-550）：一个 packet 至多 k 个 member；若读到 &gt;k，说明 desc 不属于本次调用（plan 持久区残留），直接跳过避免 UB 越界读。</li>
+<li><b>关键：<code>desc[1] += memberPrefix[target]</code>、<code>desc[3] += packetPrefix[target]</code></b>——把本 AIV 内的相对 memberBegin / dispatchOrdinal 加上"本 AIV 之前的累计量"，变成<b>全局（跨 48 AIV）偏移</b>，写回 plan。</li>
+<li>member 循环：读本 packet 的 <code>memberCount</code> 个 MemberDesc（一次 12B×memberCount 读到 UB），对每个：<code>expertRow += expertPrefix[expertId]</code>——把本 AIV 内的局部行号加上全局前缀，变成<b>全局专家内行号</b>。</li>
+<li><code>expertIndex = expert&lt;moeExpertNum ? expert : 0</code>（clamp，注释 L567-569）：expertPrefixUb 只有 256 个槽，越界专家 id 被 clamp 到 0，防止 UB 越界读。<b>这是第二道专家防御</b>（第一道在阶段 3 丢弃越界 expert）。</li>
+<h3>13.10.4 工作例</h3>
+<p>接 13.7.6：AIV0 处理 token 0。假定 AIV0 是第一个 AIV（p&lt;0 为空）：</p>
+<li>packetPrefix[0]=0、memberPrefix[0]=0、expertPrefix[5]=0。</li>
+<li>token0/server0 的 SourcePacketDesc 读回 {0, 0, 1, 0}，memberCount=1 ≤ 8，desc[1]+=0、desc[3]+=0，写回不变（AIV0 无前缀）。</li>
+<li>member0：expert=5，localRow=0，expertIndex=5，expertRow = 0+0=0，写回。</li>
+<li>若 token 在 AIV3：<code>packetPrefix[0]=AIV0+1+2 的 packets[0]</code>，member 的 expertRow 会加上前 3 个 AIV 给 expert 5 的总数。</li>
+<hr>
+<h2 id="13.11">13.11 PlanOutboundPayloads（L579-614）：outbound 字节规划</h2>
+<pre><code>
+const auto p = MakePlanLayout(info_.bs, info_.maxBs, info_.k, info_.moeExpertNum, info_.epWorldSize,
+                              info_.serverNum, info_.ranksPerServer, 1U, info_.maxBs);
+if (GetBlockIdx() != 0U) {
+    return;
+}
+cacheReadInvalidate(plan_ + packetCountOffset, serverNum * sizeof(int32_t));
+cacheReadInvalidate(plan_ + dispatchMemberCountOffset, serverNum * sizeof(int32_t));
+
+for (uint32_t target = 0U; target &lt; info_.serverNum; ++target) {
+    uint64_t base = 0U;
+    for (uint32_t previous = 0U; previous &lt; target; ++previous) {
+        base += DispatchBatchPayloadBytes(plan_[packetCountOffset + previous],
+                                          plan_[dispatchMemberCountOffset + previous], info_.recordStride);
+    }
+    const uint64_t bytes = DispatchBatchPayloadBytes(plan_[packetCountOffset + target],
+                                                    plan_[dispatchMemberCountOffset + target], info_.recordStride);
+    StorePlanValue(p.outboundBase + 2U * target, static_cast&lt;int32_t&gt;(base));
+    StorePlanValue(p.outboundBase + 2U * target + 1U, static_cast&lt;int32_t&gt;(base &gt;&gt; 32U));
+    StorePlanValue(p.outboundBytes + 2U * target, static_cast&lt;int32_t&gt;(bytes));
+    StorePlanValue(p.outboundBytes + 2U * target + 1U, static_cast&lt;int32_t&gt;(bytes &gt;&gt; 32U));
+    if (target + 1U == info_.serverNum) {
+        const uint64_t total = base + bytes;
+        StorePlanValue(p.outboundTotalBytes, static_cast&lt;int32_t&gt;(total));
+        StorePlanValue(p.outboundTotalBytes + 1U, static_cast&lt;int32_t&gt;(total &gt;&gt; 32U));
+    }
+}
+</code></pre>
+<p><b>做了什么</b>：dispatch kernel 要把 token 数据按 server 紧凑写入本 rank 的 payload 区。每个 target server 的 payload 块大小 = <code>DispatchBatchPayloadBytes(packetCount, memberCount, recordStride)</code>。这里为每个 target 算好<b>块内起始偏移 base</b> 与 <b>块字节数 bytes</b>，写入 plan。</p>
+<p><b><code>DispatchBatchPayloadBytes</code> 展开</b>（plan.h L458-477，已证实）：</p>
+<pre><code>
+packetMetaOffset  = 32                          // sizeof(DispatchBatchMeta)=8×u32=32B
+tokenRecordOffset = AlignUp64(32 + packetCount×12)   // DispatchPacketMeta=3×u32=12B
+memberMetaOffset  = AlignUp64(tokenRecordOffset + packetCount×recordStride)
+return AlignUp64(memberMetaOffset + memberCount×12)  // DispatchMemberMeta=3×i32=12B
+</code></pre>
+<p>即一个 batch = <code>DispatchBatchMeta(32B) | packetMeta 数组 | token 记录(packetCount×14400B) | memberMeta 数组</code>，整体 32B 对齐。</p>
+<p><b>满载工作例</b>（每 server 64 packet、512 member，k=8，h=7168）：</p>
+<li><code>recordStride = h×2 + k×4 + k×4 = 14336 + 32 + 32 = 14400</code>。</li>
+<li><code>DispatchBatchPayloadBytes(64, 512, 14400)</code>：</li>
+<li>packetMetaOffset=32；</li>
+<li>tokenRecordOffset = AlignUp64(32 + 64×12) = AlignUp64(800) = 800；</li>
+<li>memberMetaOffset = AlignUp64(800 + 64×14400) = AlignUp64(922400) = 922400；</li>
+<li>return = AlignUp64(922400 + 512×12) = AlignUp64(928544) = <b>928544</b>（≈907KB）。</li>
+<li>server0：base=0，bytes=928544 → plan[outboundBase+0]=0、plan[outboundBase+1]=0、plan[outboundBytes+0]=928544、plan[outboundBytes+1]=0。</li>
+<li>server1：base=928544，bytes=928544 → outboundBase+2=928544、outboundBytes+2=928544。</li>
+<li>outboundTotalBytes = 928544+928544 = <b>1857088</b>。</li>
+<p><b>lo/hi 分存</b>：所有 outbound/sendIngress/recvIngress 都是 64 位字节数，plan 用 2 个 int32 存（低 32 位 + 高 32 位），读取处用 <code>lo | (hi&lt;&lt;32)</code> 拼回。</p>
+<p><b>为什么只 AIV0？</b> outbound 是 rank 级总量（与 AIV 无关），且依赖阶段 4 已完成的全局计数，一次算即可。</p>
+<hr>
+<h2 id="13.12">13.12 四个窗口原语（L616-674）</h2>
+<h3>13.12.1 Wait（L616-625）</h3>
+<pre><code>
+__aicore__ inline bool Wait(__gm__ uint64_t *f, uint64_t expected)
+{
+    while (true) {
+        cacheReadInvalidate((__gm__ uint8_t *)f, sizeof(uint64_t));
+        if (*f == expected) {
+            return true;
+        }
+        GetSystemCycle();
+    }
+}
+</code></pre>
+<li>自旋等待 flag 达到期望值。<b>每次读前 cacheReadInvalidate</b>：flag 由远端网卡/别的核 RDMA 写入，不失效 L2 就会一直读旧值。</li>
+<li><code>GetSystemCycle()</code>：刷 CPU 周期（防止循环被过度优化/占满流水）。</li>
+<li><b>无超时</b>：注释（L616 上下文）说明这是设计选择——通信契约要求对方最终必然发来 flag，超时逻辑在 host 侧兜底。<b>推断</b>：无超时意味着若 peer 崩溃会死等（协议内无故障检测）。</li>
+<h3>13.12.2 CopyWindowFlag（L627-636）</h3>
+<pre><code>
+__aicore__ inline void CopyWindowFlag(__gm__ uint64_t *dst, uint64_t value)
+{
+    doorbell_-&gt;SetValue(0, value);
+    GlobalTensor&lt;uint64_t&gt; dstTensor;
+    dstTensor.SetGlobalBuffer(dst);
+    DataCopyPad(dstTensor, *doorbell_, DataCopyExtParams{1U, sizeof(uint64_t), 0U, 0U, 0U});
+    SyncFunc&lt;HardEvent::MTE3_S&gt;();
+}
+</code></pre>
+<li>把 8B flag 写到 peer 窗口（<code>WindowIn(peer)</code> 是映射的 peer 窗口地址）。</li>
+<li><b>为什么要 MTE3 而不是标量写</b>：注释 L629-630——peer 窗口是 RDMA 映射的远端地址，标量 store 不走 MTE 管线，写序无保证；用 doorbell UB 中转 + MTE3 保证顺序与可见性。</li>
+<h3>13.12.3 CopyBaseAckControl（L638-653）</h3>
+<pre><code>
+__aicore__ inline void CopyBaseAckControl(__gm__ uint8_t *dst, const BaseAckControlMeta &amp;control)
+{
+    initUb_-&gt;SetValue(0U, control.serverMaxRows);
+    initUb_-&gt;SetValue(1U, control.ingressOffsetLo);
+    initUb_-&gt;SetValue(2U, control.ingressOffsetHi);
+    initUb_-&gt;SetValue(3U, control.payloadBytesLo);
+    initUb_-&gt;SetValue(4U, control.payloadBytesHi);
+    initUb_-&gt;SetValue(5U, 0); initUb_-&gt;SetValue(6U, 0); initUb_-&gt;SetValue(7U, 0);
+    SyncFunc&lt;HardEvent::S_MTE3&gt;();
+    GlobalTensor&lt;int32_t&gt; dstTensor;
+    dstTensor.SetGlobalBuffer(reinterpret_cast&lt;__gm__ int32_t *&gt;(dst));
+    DataCopyPad(dstTensor, *initUb_, DataCopyExtParams{1U, sizeof(BaseAckControlMeta), 0U, 0U, 0U});
+    SyncFunc&lt;HardEvent::MTE3_S&gt;();
+}
+</code></pre>
+<li>把 BaseAckControlMeta（32B，5 个有效字段 + reserved[3]）填进 initUb_ 前 8 个 int32，一次 DataCopyPad 32B 写窗口。</li>
+<li>字段 = <code>serverMaxRows | ingressOffsetLo/Hi | payloadBytesLo/Hi</code>（13.16 会详述每个字段来源）。</li>
+<h3>13.12.4 CopyWindowBytes（L655-674）</h3>
+<pre><code>
+__aicore__ inline void CopyWindowBytes(__gm__ uint8_t *src, __gm__ uint8_t *dst, uint64_t bytes)
+{
+    for (uint64_t offset = 0; offset &lt; bytes;) {
+        const uint32_t count = static_cast&lt;uint32_t&gt;(min(kAggregateCopyTileBytes, bytes - offset));
+        GlobalTensor&lt;uint8_t&gt; srcTensor;
+        srcTensor.SetGlobalBuffer(src + offset);
+        const DataCopyExtParams copyParams{1U, count, 0U, 0U, 0U};
+        const DataCopyPadExtParams&lt;uint8_t&gt; padParams{false, 0U, 0U, 0U};
+        DataCopyPad(*aggregateCopyUb_, srcTensor, copyParams, padParams);
+        // GM -&gt; UB -&gt; GM 没有 V 段，必须等 MTE2 完成再启动 MTE3；只用 MTE2_V 会让
+        // UB-&gt;GM 与载入竞争，把 UB 里的上一轮内容写出去。
+        SyncFunc&lt;HardEvent::MTE2_MTE3&gt;();
+        GlobalTensor&lt;uint8_t&gt; dstTensor;
+        dstTensor.SetGlobalBuffer(dst + offset);
+        DataCopyPad(dstTensor, *aggregateCopyUb_, copyParams);
+        SyncFunc&lt;HardEvent::MTE3_S&gt;();
+        offset += count;
+    }
+}
+</code></pre>
+<li>GM→UB→GM 的窗口间搬运（本地窗口到本地窗口，或本窗口到映射 peer 窗口）。</li>
+<li><b>关键同步 <code>MTE2_MTE3</code></b>：注释 L665-666 说明——这个流水<b>没有 V 段</b>（纯搬运），必须等 MTE2 读完再放 MTE3 写；若只等 <code>MTE2_V</code>，UB→GM 会与下一次载入竞争，<b>把 UB 里上一轮的内容写出去</b>（数据错乱）。</li>
+<li>60KB 瓦片分片，覆盖任意字节数（640B/384B/928544B…）。</li>
+<p><b>四原语的关系</b>：<code>CopyWindowBytes</code> 搬"数据块"，<code>CopyWindowFlag</code> 搬"8B flag"，<code>CopyBaseAckControl</code> 搬"32B 控制头"，<code>Wait</code> 读 flag。它们组合出阶段 6-13 的全部窗口通信。</p>
+<hr>
+<h2 id="13.13">13.13 PublishCountControls（L675-756）：阶段 6，发送计数给目标 server</h2>
+<h3>13.13.1 全局视角</h3>
+<p>本 rank 是源（source），要告诉<b>每个目标 server</b>："我发给你多少 packet、每个专家多少 member、我的返回基址在哪"。信息通过 <code>CountControl</code>（32B 头 + 计数数组）放进目标 server 的同号卡的窗口。</p>
+<li><b>同号卡</b>：目标 server s 里，与"本 rank 的 rankInServer 相同"的那张卡。因为窗口是按 <code>[targetServer][sourceRank]</code> 排的 lane（08 章），目标 server 必须有一张卡来"接"源 server 发来的数据——它就是 proxy。</li>
+<li>发送走 RDMA write（WQE+doorbell，10 章 <code>PostRdmaSend</code>）；<code>source==target</code>（server 内）时本地拷贝。</li>
+<h3>13.13.2 代码逐段</h3>
+<pre><code>
+auto *out = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
+const uint32_t aiv = GetBlockIdx();
+const uint32_t aivNum = info_.aivNum == 0U ? 1U : info_.aivNum;
+cacheReadInvalidate(plan_ + info_.packetCountOffset, info_.serverNum * sizeof(int32_t));
+cacheReadInvalidate(plan_ + info_.expertCountOffset, info_.serverNum * expertsPerServer_ * sizeof(int32_t));
+
+for (uint32_t target = aiv; target &lt; info_.serverNum; target += aivNum) {
+    DrainPoint(701U, target);
+    const uint64_t off = ControlLaneOffset(layout_, info_.epWorldSize, info_.epRankId, target);
+    auto *payload = out + off;
+    CountControlMeta meta{};
+    for (uint32_t i = 0; i &lt; 7U; ++i) {
+        meta.padding[i] = 0U;
+    }
+    uint32_t returnBase = 0U;
+    for (uint32_t preceding = 0U; preceding &lt; target; ++preceding) {
+        returnBase += static_cast&lt;uint32_t&gt;(plan_[info_.packetCountOffset + preceding]);
+    }
+    meta.sourceReturnBase = returnBase;
+    StorePlanValue(p.sourceReturnBase + target, static_cast&lt;int32_t&gt;(returnBase));
+
+    auto *entry = (__gm__ uint32_t *)(payload + CountControlDataOffset());
+    entry[0] = static_cast&lt;uint32_t&gt;(plan_[info_.packetCountOffset + target]);
+    for (uint32_t e = 0U; e &lt; expertsPerServer_; ++e) {
+        entry[1 + e] = static_cast&lt;uint32_t&gt;(plan_[info_.expertCountOffset + target * expertsPerServer_ + e]);
+    }
+    const uint64_t flagOff = ControlFlagOffset(layout_, info_.epWorldSize, info_.epRankId, target);
+    *(__gm__ uint64_t *)(out + flagOff) = ComposeFlag(info_.epoch, Phase::CONTROL_COUNT_READY);
+    cacheWriteThrough((__gm__ uint8_t *)(out + flagOff), sizeof(uint64_t));
+    cacheWriteThrough((__gm__ uint8_t *)payload, layout_.controlStride);
+    const uint32_t proxyRank = target * info_.ranksPerServer + info_.rankInServer;
+    auto *in = (__gm__ uint8_t *)comm_.WindowIn(proxyRank);
+    auto *dst = in + off;
+    auto *remoteFlag = in + flagOff;
+    if (proxyRank == info_.epRankId) {
+        // 同 server：本地拷贝，调试时可把 peer 地址暴露出来。
+        CopyWindowBytes(payload, dst, layout_.controlStride);
+#if DEEPEP_LAYERED_DEBUG_LOG
+        SyncFunc&lt;HardEvent::MTE3_S&gt;();
+#endif
+    } else {
+        if (!comm_.PostRdmaSend(payload, dst, proxyRank, layout_.controlStride, *doorbell_, *head_)) {
+            DrainPoint(705U, proxyRank);
+        }
+    }
+    if (proxyRank == info_.epRankId) {
+        CopyWindowFlag(remoteFlag, ComposeFlag(info_.epoch, Phase::CONTROL_COUNT_READY));
+    } else {
+        comm_.PostReadyFlag((GM_ADDR)(out + flagOff), (GM_ADDR)remoteFlag, proxyRank, *doorbell_, *head_);
+        DrainPoint(706U, proxyRank);
+    }
+}
+</code></pre>
+<p><b>逐行</b>：</p>
+<ol>
+<li><b>cacheReadInvalidate</b>：阶段 4/5 刚写过 plan 的 packetCount/expertCount，读前失效 L2。</li>
+<li><b>lane 与 payload</b>：<code>off = ControlLaneOffset = (target·world + self)·controlStride</code>（plan.h L481-485），<code>payload=out+off</code>。以 bs=64 为例：<code>off = (target·32+self)·640</code>。</li>
+<li><b>CountControlMeta</b>：<code>sourceReturnBase</code> = <b>排在本 target 之前的 server 的 packet 数之和</b>。为什么？返回时，peer 需要知道"源 rank 发来的 packet 在 reverse 区里的基址"，而 reverse 是按 <code>[sourceServer][packet]</code> 顺序排的（阶段 13 用），所以 base = Σ 前序 server 的 packet 数。同时也写 plan 的 <code>sourceReturnBase</code>。</li>
+<li><b>entry 数组</b>：<code>payload+32</code>（<code>CountControlDataOffset()=32</code>）起，先写本 target 的 packetCount，再写本 target 的 expertsPerServer_=128 个 expertCount。</li>
+<li><b>flag 本地先写</b>：<code>out+flagOff</code> 写 <code>ComposeFlag(epoch, CONTROL_COUNT_READY)</code>，然后 cacheWriteThrough——<b>为什么先写本地再发远端？</b> 因为 peer 的 flag 是另一条路径（PostReadyFlag 的 WQE 读的是本窗口这个词）。注释 L719-720：必须先把本地 flag 词直写可见，PostReadyFlag 发出去时网卡才能读到它。</li>
+<li><b>proxyRank = target·rps + rankInServer</b>：目标 server 内的同号卡。</li>
+<li><b>数据发送</b>：proxyRank==self 时本地 <code>CopyWindowBytes</code>（同 server，避免 RDMA 自环），否则 <code>PostRdmaSend(payload, dst, proxyRank, controlStride, ...)</code>。失败 DrainPoint(705)。<b>dst 是 peer 窗口的远端虚地址</b>（A3：<code>rdmaContext_-&gt;ipcBuffer[rank]</code> + off，见 10 章）。</li>
+<li><b>flag 发送</b>：本地 <code>CopyWindowFlag</code> 或 <code>PostReadyFlag</code>（8B 的 PostRdmaSend，flag 绝不与数据同 WQE——已证实）。</li>
+<p><b>工作例</b>：rank 0（server0），target=0 的 payload 发往 rank 0（self）→ 本地拷贝；target=1 发往 rank 16（server1 同号卡 rankInServer=0）。</p>
+<hr>
+<h2 id="13.14">13.14 AggregateServerCounts（L758-831）：阶段 7，proxy 聚合计数</h2>
+<h3>13.14.1 全局视角</h3>
+<p>现在本 rank 是 <b>proxy</b>（proxyInServer = rankInServer）：收齐<b>所有 server 的源 rank（同号卡）发来的计数</b>，按 <b>owner</b>（本 server 内 16 张卡）聚合，写进每张 owner 卡的窗口。</p>
+<p>每张 source 卡发的 CountControl 的 entry 是 <code>[packetCount, expertCount[0..127]]</code>，其中 expertCount 的 128 个槽对应<b>整个目标 server 的专家</b>。而每个 owner 只关心其中 8 个（<code>owner·8 .. owner·8+7</code>）。所以 proxy 要做的是：<b>转置</b>——把"按 source 组织"的计数变成"按 owner 组织"。</p>
+<h3>13.14.2 代码逐段</h3>
+<pre><code>
+auto *in = (__gm__ uint8_t *)comm_.WindowIn(info_.epRankId);
+auto *out = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
+const uint32_t proxyInServer = info_.rankInServer;
+for (uint32_t sourceServer = 0U; sourceServer &lt; info_.serverNum; ++sourceServer) {
+    const uint32_t source = proxyInServer + sourceServer * info_.ranksPerServer;
+    const uint64_t flagOff = ControlFlagOffset(layout_, info_.epWorldSize, source, sourceServer_);
+    DrainPoint(801U, source);
+    auto *f = (__gm__ uint64_t *)(in + flagOff);
+    Wait(f, ComposeFlag(info_.epoch, Phase::CONTROL_COUNT_READY));
+}
+SyncAll&lt;true&gt;();
+DrainPoint(802U, 0U);
+
+for (uint32_t ownerInServer = aiv; ownerInServer &lt; info_.ranksPerServer; ownerInServer += aivNum) {
+    auto *aggregate = out + ProxyAggregateStageOffset(layout_, ownerInServer);
+    for (uint32_t sourceServer = 0U; sourceServer &lt; info_.serverNum; ++sourceServer) {
+        const uint32_t source = proxyInServer + sourceServer * info_.ranksPerServer;
+        const uint64_t lane = ControlLaneOffset(layout_, info_.epWorldSize, source, sourceServer_);
+        auto *payload = in + lane;
+        cacheReadInvalidate(payload, layout_.controlStride);
+        auto *counts = (__gm__ int32_t *)(payload + CountControlDataOffset() + sizeof(uint32_t));
+        for (uint32_t localExpert = 0U; localExpert &lt; localExperts_; ++localExpert) {
+            const uint32_t expert = ownerInServer * localExperts_ + localExpert;
+            *(__gm__ int32_t *)(aggregate + ProxyOwnerCountOffset(sourceServer, localExpert, localExperts_)) =
+                counts[expert];
+        }
+    }
+    cacheWriteThrough((__gm__ uint8_t *)aggregate, layout_.proxyAggregateStride);
+
+    const uint32_t owner = sourceServer_ * info_.ranksPerServer + ownerInServer;
+    auto *ownerWindow = (__gm__ uint8_t *)comm_.WindowIn(owner);
+    // blockBytes=32 与 cache line 对齐，aggregate 是 128B（proxyAggregateStride=128）
+    constexpr uint32_t blockBytes = 32U;
+    const uint32_t blockCount = layout_.proxyAggregateStride / blockBytes;
+    for (uint32_t block = 0; block &lt; blockCount; ++block) {
+        const uint64_t byteOffset = static_cast&lt;uint64_t&gt;(block) * blockBytes;
+        auto *dst = ownerWindow + ProxyAggregateOffset(layout_, proxyInServer) + byteOffset;
+        GlobalTensor&lt;uint8_t&gt; srcTensor;
+        srcTensor.SetGlobalBuffer(aggregate + byteOffset);
+        DataCopyPad(*aggregateCopyUb_, srcTensor, DataCopyExtParams{1U, blockBytes, 0U, 0U, 0U}, ...);
+        SyncFunc&lt;HardEvent::MTE2_MTE3&gt;();
+        GlobalTensor&lt;uint8_t&gt; dstTensor;
+        dstTensor.SetGlobalBuffer(dst);
+        DataCopyPad(dstTensor, *aggregateCopyUb_, DataCopyExtParams{1U, blockBytes, 0U, 0U, 0U}, ...);
+        SyncFunc&lt;HardEvent::MTE3_S&gt;();
+    }
+    auto *flag = (__gm__ uint64_t *)(ownerWindow + ProxyAggregateFlagOffset(layout_, proxyInServer));
+    CopyWindowFlag(flag, ComposeFlag(info_.epoch, Phase::SERVER_FANOUT_DONE));
+}
+</code></pre>
+<p><b>逐行</b>：</p>
+<li><b>等待所有 sourceServer 的 CONTROL_COUNT_READY</b>：<code>source = proxyInServer + sourceServer·rps</code> 是"server s 里 rankInServer 号卡"——即从 server 0 和 server 1 发来的计数都要到齐。flag 位置 <code>ControlFlagOffset(world, source, sourceServer_)</code> 与阶段 6 写的位置<b>对称</b>：阶段 6 写 <code>(target·world+self)</code>，阶段 7 读 <code>(sourceServer_·world+source)</code>，在 <code>target=sourceServer_</code>、<code>self=source</code> 时重合。✓（这也验证了 flag 公式的自洽。）</li>
+<li><b>SyncAll</b>：所有 AIV 都等到了 flag，才允许开始读 payload（防止某 AIV 先读而另一 AIV 还没等到就退出流水）。</li>
+<li><b>按 owner 分核</b>：48 核分摊 16 个 owner。<code>aggregate = out + ProxyAggregateStageOffset(ownerInServer)</code> = <code>proxyAggregateStageOffset + ownerInServer·proxyAggregateStride</code> = <code>98304 + owner·128</code>。</li>
+<li><b>转置写</b>：<code>expert = owner·8 + localExpert</code>；<code>aggregate[ProxyOwnerCountOffset(sourceServer, localExpert, localExperts)] = counts[expert]</code>。即把源卡计数里"第 owner 个 8 专家块"抽出来，放进本 owner 的 128B 聚合片（按 <code>[sourceServer][localExpert]</code> 排，stride 见 plan.h L513-517）。</li>
+<li><b>cacheWriteThrough(aggregate, 128)</b>：聚合片直写可见。</li>
+<li><b>分发到 owner 窗口</b>：<code>owner = sourceServer_·rps + ownerInServer</code>（本 server 内的 owner 卡）；把聚合片拷到 <code>ownerWindow + ProxyAggregateOffset(proxyInServer)</code> = <code>100352 + proxyInServer·128</code>。<b>用 32B 块 + MTE2_MTE3</b>：注释 L814-816——块尺寸 32B 与 cache line 对齐，128B 切成 4 块。这里用的是 raw DataCopyPad 而非 CopyWindowBytes，因为单块 32B 更小、避免一次搬 128B 的 UB 占用，且两次 SyncFunc 保证不竞争。</li>
+<li><b>CopyWindowFlag(SERVER_FANOUT_DONE)</b>：告诉 owner 卡"我的聚合片已就绪"。</li>
+<p><b>转置的意义</b>：经过阶段 7，每个 owner 卡的窗口里有 <code>[proxyInServer][sourceServer][localExpert]</code> 的 16×2×8 计数矩阵（每个 proxy 一块）。阶段 8 的 owner 读这个矩阵就能算出自己 8 个专家的总行数。</p>
+<hr>
+<h2 id="13.15">13.15 ApplyProxyAggregatesToOwner（L833-887）：阶段 8，owner 算行基</h2>
+<h3>13.15.1 全局视角</h3>
+<p>本 rank 作 owner：收齐 16 个 proxy 的聚合片，为<b>自己的 8 个本地专家</b>算两件事：</p>
+<ul>
+<li><code>localExpertCount[local]</code>：该专家的<b>总接收行数</b>（所有 source 卡之和）；</li>
+<li><code>localExpertOffset[local]</code>：该专家在紧凑 recv_x 里的<b>起始行</b>（前面专家的行数累计，且按 alignment 对齐）。</li>
+<p>同时把<b>每个 proxy 的 stage 表</b>（<code>[sourceServer][localExpert]</code> 的行偏移，供阶段 9 切片用）写进自己的 out 窗口。</p>
+<h3>13.15.2 代码逐段</h3>
+<pre><code>
+auto *own = (__gm__ uint8_t *)comm_.WindowIn(info_.epRankId);
+auto *out = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
+const uint32_t aiv = GetBlockIdx();
+for (uint32_t proxy = aiv; proxy &lt; info_.ranksPerServer; proxy += aivNum) {
+    auto *flag = (__gm__ uint64_t *)(own + ProxyAggregateFlagOffset(layout_, proxy));
+    Wait(flag, ComposeFlag(info_.epoch, Phase::SERVER_FANOUT_DONE));
+}
+SyncAll&lt;true&gt;();
+DrainPoint(902U, 0U);
+
+if (aiv == 0U) {
+    uint32_t ownerRows = 0U;
+    int32_t physicalOffset = 0;
+    const uint32_t alignment = info_.expertAlignment == 0U ? 1U : info_.expertAlignment;
+    for (uint32_t local = 0U; local &lt; localExperts_; ++local) {
+        int32_t running = 0;
+        for (uint32_t sourceServer = 0U; sourceServer &lt; info_.serverNum; ++sourceServer) {
+            for (uint32_t proxy = 0U; proxy &lt; info_.ranksPerServer; ++proxy) {
+                auto *stage = out + BaseAckStageOffset(layout_, proxy, sourceServer);
+                *(__gm__ int32_t *)(stage + static_cast&lt;uint64_t&gt;(local) * sizeof(int32_t)) = running;
+                auto *counts = own + ProxyAggregateOffset(layout_, proxy);
+                running += *(__gm__ int32_t *)(counts + ProxyOwnerCountOffset(sourceServer, local, localExperts_));
+            }
+        }
+        plan_[info_.localExpertCountOffset + local] = running;
+        plan_[info_.localExpertOffset + local] = physicalOffset;
+        const uint32_t alignedRows = (static_cast&lt;uint32_t&gt;(running) + alignment - 1U) / alignment * alignment;
+        recv_[local] = static_cast&lt;int32_t&gt;(alignedRows);
+        ownerRows += static_cast&lt;uint32_t&gt;(running);
+        physicalOffset += static_cast&lt;int32_t&gt;(alignedRows);
+    }
+    for (uint32_t proxy = 0U; proxy &lt; info_.ranksPerServer; ++proxy) {
+        *(__gm__ uint32_t *)(out + BaseAckStageOwnerRowsOffset(layout_, proxy)) = ownerRows;
+    }
+    cacheWriteThrough(out + BaseAckStageOffset(layout_, 0U, 0U), layout_.baseAckStageBytes);
+    cacheWriteThrough(reinterpret_cast&lt;__gm__ uint8_t *&gt;(plan_ + info_.localExpertCountOffset), localExperts_ * sizeof(int32_t));
+    cacheWriteThrough(reinterpret_cast&lt;__gm__ uint8_t *&gt;(plan_ + info_.localExpertOffset), localExperts_ * sizeof(int32_t));
+    cacheWriteThrough(reinterpret_cast&lt;__gm__ uint8_t *&gt;(recv_), localExperts_ * sizeof(int32_t));
+}
+</code></pre>
+<p><b>逐行</b>：</p>
+<ol>
+<li><b>等待 16 个 proxy 的聚合片</b>：<code>own + ProxyAggregateFlagOffset(proxy)</code>（阶段 7 写的 flag 位置，<code>proxyAggregateFlagOffset + proxy·8</code>）。</li>
+<li><b>SyncAll + 仅 AIV0</b>：聚合读全是 GM 标量循环，只让 AIV0 干。</li>
+<li><b>双循环算 running</b>：对每个 localExpert，遍历 (sourceServer, proxy) 的 2×16 组合：</li>
+<ul>
+<li><code>stage = out + BaseAckStageOffset(proxy, sourceServer)</code> = <code>baseAckStageOffset + proxy·384 + sourceServer·128</code>；</li>
+<li>先写 <code>stage[local] = running</code>（<b>当前已累计的行数 = 该 (proxy,source) 切片里 local 专家的起始行</b>，即"第几个 member 起属于这个 source 卡"）；</li>
+<li>再加 <code>counts[ProxyOwnerCountOffset(sourceServer, local, 8)]</code> = 该 proxy 处记录的、来自 source 卡的 local 专家 member 数。</li>
+<li>于是 running 依次累加 16×2 个值，stage 的 16×2 个切片各记一个"前缀行基"。</li>
+<ol>
+<li><b>写 plan</b>：<code>localExpertCount[local]=running</code>（总行数）、<code>localExpertOffset[local]=physicalOffset</code>（紧凑偏移）。</li>
+<li><b>对齐</b>：<code>alignedRows = AlignUp(running, alignment)</code>，<code>alignment = expertAlignment==0 ? 1 : expertAlignment</code>。<code>recv_[local]=alignedRows</code>、<code>ownerRows += running</code>、<code>physicalOffset += alignedRows</code>。<b>为什么 recv_ 存对齐后的行数而 ownerRows 用未对齐的 running？</b> recv_ 是"要告诉 dispatch/combine 这个专家占多少行"——必须按 alignment 对齐（否则各 rank 的 recv_x 布局不一致，combine 对不齐）；ownerRows 是"总共多少 member"，用于 BaseAck 的 serverMaxRows 语义（精确 member 总数）。</li>
+<li><b>写 stage ownerRows</b>：<code>out + BaseAckStageOwnerRowsOffset(proxy) = baseAckStageOffset + proxy·384 + 256</code>，每个 proxy 切片写总行数（阶段 11 的 serverMaxRows 数据来源）。</li>
+<li><b>四个 cacheWriteThrough</b>：stage 区、plan 两个 section、recv_ 全部直写可见（recv_ 是 <code>recvTokensPerExpert</code> 输出张量，下游 combine 要读）。</li>
+<p><b>为什么 ownerRows 只在一处、stage 却按 (proxy, sourceServer) 写全？</b> stage 表是给阶段 9/11 做<b>矩阵切片</b>用的：每个 proxy 只拿自己那 384B 切片（<code>baseAckStageProxyStride</code>）发出去，切片里含 2 个 source 的 8 个 local 行基 + ownerRows。全表写全后，proxy 只读自己那份。</p>
+<hr>
+<h2 id="13.16">13.16 Fanout / Wait / Assemble（L889-1005）：阶段 9-11</h2>
+<p>这三个阶段在 proxy 侧把"每 owner 算的行基表"组装成"完整 ack lane"。</p>
+<h3>13.16.1 FanoutBaseAckSlicesToProxies（L889-911）：阶段 9</h3>
+<pre><code>
+auto *out = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
+for (uint32_t proxyInServer = proxyBegin; proxyInServer &lt; proxyEnd; ++proxyInServer) {
+    const uint32_t proxy = sourceServer_ * info_.ranksPerServer + proxyInServer;
+    auto *proxyWindow = (__gm__ uint8_t *)comm_.WindowIn(proxy);
+    CopyWindowBytes(out + BaseAckStageOffset(layout_, proxyInServer, 0U),
+                    proxyWindow + BaseAckFanoutOwnerOffset(layout_, info_.rankInServer),
+                    layout_.baseAckStageProxyStride);
+    CopyWindowFlag((__gm__ uint64_t *)(proxyWindow + BaseAckFanoutFlagOffset(layout_, info_.rankInServer)),
+                   ComposeFlag(info_.epoch, Phase::SERVER_FANOUT_DONE));
+}
+</code></pre>
+<ul>
+<li>本 rank 是 owner，把自己的 stage 表中 <b>proxyInServer 那份 384B 切片</b>（<code>baseAckStageProxyStride</code>）拷进 proxy 卡的 <code>BaseAckFanoutOwnerOffset(rankInServer)</code> = <code>108672 + rankInServer·384</code>。</li>
+<li>每个 owner 只发<b>自己的那份</b>；proxy 会收到本 server 内 16 个 owner 各一份，按 <code>[ownerInServer]</code> 排布在 fanout 区。</li>
+<li>写完发 <code>SERVER_FANOUT_DONE</code> flag（fanout flag 区 <code>114816 + rankInServer·8</code>）。</li>
+<p><b>为什么是"每个 owner→每个 proxy 各发一份"的 16×16 全连接？</b> ack lane 需要每个 owner 的行基矩阵（16×8 专家），而组装在 proxy 侧做，所以每个 proxy 必须拿到所有 owner 的切片。</p>
+<h3>13.16.2 WaitAllBaseAckSlices（L913-924）：阶段 10</h3>
+<pre><code>
+for (uint32_t owner = aiv; owner &lt; info_.ranksPerServer; owner += aivNum) {
+    Wait((__gm__ uint64_t *)(own + BaseAckFanoutFlagOffset(layout_, owner)),
+         ComposeFlag(info_.epoch, Phase::SERVER_FANOUT_DONE));
+}
+</code></pre>
+<li>proxy 等 16 个 owner 的 fanout 切片到齐。<code>own</code> = 本 rank 的 WindowIn。</li>
+<h3>13.16.3 AssembleBaseAcksAtProxies（L926-1005）：阶段 11</h3>
+<pre><code>
+const auto p = MakePlanLayout(...);
+cacheReadInvalidate(plan_ + p.outboundTotalBytes, 2 * sizeof(int32_t));
+const uint64_t outboundBytes = (uint32_t)plan_[p.outboundTotalBytes] | ((uint64_t)(uint32_t)plan_[p.outboundTotalBytes+1] &lt;&lt; 32U);
+for (uint32_t sourceServer = aiv; sourceServer &lt; info_.serverNum; sourceServer += aivNum) {
+    const uint32_t sourceRank = sourceServer * info_.ranksPerServer + info_.rankInServer;
+    auto *ack = out + BaseAckLaneOffset(layout_, info_.epWorldSize, sourceRank, sourceServer_);
+    uint32_t serverMaxRows = 0U;
+    for (uint32_t owner = 0U; owner &lt; info_.ranksPerServer; ++owner) {
+        auto *ownerRowsAddr = in + BaseAckFanoutOwnerRowsOffset(layout_, owner);
+        cacheReadInvalidate(ownerRowsAddr, sizeof(uint32_t));
+        serverMaxRows = max(serverMaxRows, *ownerRowsAddr);
+    }
+    BaseAckControlMeta control{};
+    control.serverMaxRows = serverMaxRows;
+    uint64_t ingressBase = outboundBytes;
+    for (uint32_t preceding = 0U; preceding &lt; sourceServer; ++preceding) {
+        // 计算前序 server 的 batch 字节数，累加到 ingressBase
+        ingressBase += AlignUp64(DispatchBatchPayloadBytes(packetCount, memberCount, info_.recordStride));
+    }
+    // 当前 server 的 payloadBytes
+    const uint64_t payloadBytes = DispatchBatchPayloadBytes(packetCount, memberCount, info_.recordStride);
+    StorePlanValue(p.recvIngressBase + 2U * sourceServer, (int32_t)ingressBase);
+    StorePlanValue(p.recvIngressBase + 2U * sourceServer + 1U, (int32_t)(ingressBase &gt;&gt; 32U));
+    StorePlanValue(p.recvIngressBytes + 2U * sourceServer, (int32_t)payloadBytes);
+    StorePlanValue(p.recvIngressBytes + 2U * sourceServer + 1U, (int32_t)(payloadBytes &gt;&gt; 32U));
+    control.ingressOffsetLo/Hi = ingressBase; control.payloadBytesLo/Hi = payloadBytes;
+    CopyBaseAckControl(ack, control);
+    for (uint32_t owner = 0; owner &lt; info_.ranksPerServer; ++owner) {
+        auto *slice = in + BaseAckFanoutSliceOffset(layout_, owner, sourceServer);
+        const uint64_t dstOffset = (uint64_t)owner * localExperts_ * sizeof(int32_t);
+        CopyWindowBytes(slice, ack + sizeof(BaseAckControlMeta) + dstOffset, localExperts_ * sizeof(int32_t));
+    }
+}
+</code></pre>
+<p><b>为什么这里能算 ingress（接收侧偏移）？</b> 本 rank 是 proxy，它的窗口 <b>in</b> 里有所有 source 卡发来的 CountControl（阶段 6 写入、阶段 7 读过）。其中 <code>packetCount</code>/<code>memberCount</code>（各 source 卡发给目标 server 的量）决定 dispatch 会给本 server 发多少字节。而本 server 的 payload 区（dispatchPayload，见 08 章）是<b>从本 rank 的 outboundTotalBytes 之后紧凑排布</b>的——注释 L952-954 说得很清楚：ingress 紧跟实际 outbound 字节之后，而不是按最坏情况每 server 预留。</p>
+<li><code>outboundBytes</code>：本 rank 的 outbound 总量（阶段 5 写的 <code>outboundTotalBytes</code>），是<b>本地 payload 区已用部分</b>。</li>
+<li><code>ingressBase</code>：从 outboundBytes 起步，对每个排在 sourceServer 之前的 server（preceding），加上它 batch 的字节数（<code>DispatchBatchPayloadBytes</code>，用<b>它的 packetCount/memberCount</b> 精确算）。于是 <code>ingressBase</code> = 本 server（sourceServer）的数据在<b>对方 rank</b> payload 区里的写入起点。</li>
+<li><code>payloadBytes</code>：当前 server 的 batch 字节。</li>
+<li><b>注意</b>：<code>ingressBase</code> 和 <code>payloadBytes</code> 是<b>64 位</b>（累加可能超 4GB，虽然实际小），所以 lo/hi 分存进 plan 和 BaseAckControlMeta。</li>
+<li><code>BaseAckControlMeta{serverMaxRows, ingressOffsetLo/Hi, payloadBytesLo/Hi}</code> 写进 ack lane 头 32B。</li>
+<li>然后 <code>[owner][localExpert]</code> 行基矩阵：对每个 owner，把 fanout 切片（阶段 9 拷来的 <code>BaseAckFanoutSliceOffset(owner, sourceServer)</code> = <code>BaseAckFanoutOwnerOffset(owner)+sourceServer·128</code>）拷进 <code>ack + 32 + owner·8·4</code>。</li>
+<p><b>组装后 ack lane 布局</b>：</p>
+<pre><code>
+ack lane (640B):
+  [0..31]   BaseAckControlMeta（serverMaxRows, ingressLo/Hi, payloadLo/Hi）
+  [32..]    [owner0][8 local experts] [owner1][8] ... [owner15][8]   ← 16×8×4B = 512B
+</code></pre>
+<p><code>BaseAckOwnerExpertOffset(owner, local, 8) = 32 + (owner·8+local)·4</code> 正好对上（plan.h L414-419）。</p>
+<p><b>工作例</b>（满载）：</p>
+<li>sourceServer=0：ingressBase = outboundBytes + 0 = 1857088；payloadBytes = 928544。</li>
+<li>sourceServer=1：ingressBase = 1857088 + 928544 = <b>2785632</b>；payloadBytes = 928544。</li>
+<li>写 plan：<code>recvIngressBase+0 = 1857088</code>、<code>recvIngressBase+2 = 2785632</code>、<code>recvIngressBytes+0 = 928544</code>、<code>recvIngressBytes+2 = 928544</code>。</li>
+<hr>
+<h2 id="13.17">13.17 PublishBaseAcksFromProxies（L1007-1050）：阶段 12</h2>
+<p>把组装好的 ack lane RDMA 发回源 rank（对应 sourceServer 里的同号卡）。</p>
+<pre><code>
+for (uint32_t sourceServer = aiv; sourceServer &lt; info_.serverNum; sourceServer += aivNum) {
+    const uint32_t source = sourceServer * info_.ranksPerServer + info_.rankInServer;
+    auto *ack = out + BaseAckLaneOffset(layout_, info_.epWorldSize, source, sourceServer_);
+    auto *sin = (__gm__ uint8_t *)comm_.WindowIn(source);
+    auto *dst = sin + BaseAckLaneOffset(layout_, info_.epWorldSize, source, sourceServer_);
+    if (source == info_.epRankId) {
+        CopyWindowBytes(ack, dst, layout_.baseAckStride);
+    } else {
+        if (!comm_.PostRdmaSend(ack, dst, source, layout_.baseAckStride, *doorbell_, *head_)) {
+            DrainPoint(1304U, source);
+        }
+    }
+    auto *flag = (__gm__ uint64_t *)(out + BaseAckFlagOffset(layout_, info_.epWorldSize, source, sourceServer_));
+    *flag = ComposeFlag(info_.epoch, Phase::CONTROL_BASE_READY);
+    cacheWriteThrough((__gm__ uint8_t *)flag, sizeof(uint64_t));
+    auto *remoteFlag = (__gm__ uint64_t *)(sin + BaseAckFlagOffset(layout_, info_.epWorldSize, source, sourceServer_));
+    if (source == info_.epRankId) {
+        CopyWindowFlag(remoteFlag, *flag);
+    } else {
+        comm_.PostReadyFlag((GM_ADDR)flag, (GM_ADDR)remoteFlag, source, *doorbell_, *head_);
+        DrainPoint(1305U, source);
+    }
+}
+</code></pre>
+<li><b>ack 目标 = 源 rank 自己的窗口</b>：<code>dst = sin + BaseAckLaneOffset(world, source, sourceServer_)</code>。这里 <code>BaseAckLaneOffset</code> 的 <code>(targetServer·world + sourceRank)</code> 在<b>源 rank 的窗口</b>里定位：源 rank 看自己是 target（接收方）时，<code>targetServer=sourceServer_</code>、<code>sourceRank=source</code>，位置与阶段 13 的读一致。</li>
+<li>数据走 <code>PostRdmaSend(640B)</code> 或本地拷贝；flag 走 PostReadyFlag / CopyWindowFlag（<code>CONTROL_BASE_READY</code>）。</li>
+<li>与阶段 6 相同的关键顺序：<b>先写本地 flag + cacheWriteThrough，再 PostReadyFlag</b>（注释 L1037-1039）——网卡读本窗口这个词时必须看到已直写的值。</li>
+<hr>
+<h2 id="13.18">13.18 ApplyAllReturnedRowBases（L1051-1158）：阶段 13，回填行号</h2>
+<h3>13.18.1 total_ 与 globalCombineRows</h3>
+<pre><code>
+if (aiv == 0U) {
+    int32_t total = 0;
+    for (uint32_t i = 0; i &lt; localExperts_; ++i) total += recv_[i];
+    total_[0] = total;
+    cacheWriteThrough((__gm__ uint8_t *)total_, sizeof(int32_t));
+}
+</code></pre>
+<li><code>total_</code>（expertTotalCount 输出）= 8 个专家对齐行数之和（<code>recv_[i]</code> 是对齐后的，阶段 8 存的）。这是<b>本 rank 将收到的总行数</b>，dispatch 用它做 recv_x 的分配量。</li>
+<h3>13.18.2 等待并读取各 target 的 ack</h3>
+<pre><code>
+uint32_t localMaxRows = 0U;
+for (uint32_t target = aiv; target &lt; info_.serverNum; target += aivNum) {
+    auto *f = (__gm__ uint64_t *)(self + BaseAckFlagOffset(layout_, info_.epWorldSize, info_.epRankId, target));
+    Wait(f, ComposeFlag(info_.epoch, Phase::CONTROL_BASE_READY));
+    auto *ack = self + BaseAckLaneOffset(layout_, info_.epWorldSize, info_.epRankId, target);
+    cacheReadInvalidate(ack, layout_.baseAckStride);
+    auto *control = (__gm__ BaseAckControlMeta *)ack;
+    StorePlanValue(p.sendIngressBase + 2U * target, (int32_t)control-&gt;ingressOffsetLo);
+    StorePlanValue(p.sendIngressBase + 2U * target + 1U, (int32_t)control-&gt;ingressOffsetHi);
+    StorePlanValue(p.sendIngressBytes + 2U * target, (int32_t)control-&gt;payloadBytesLo);
+    StorePlanValue(p.sendIngressBytes + 2U * target + 1U, (int32_t)control-&gt;payloadBytesHi);
+    localMaxRows = max(localMaxRows, control-&gt;serverMaxRows);
+}
+workspace_[MaxRowsScratch(aiv)] = (int32_t)localMaxRows;
+cacheWriteThrough((__gm__ uint8_t *)(workspace_ + MaxRowsScratch(aiv)), sizeof(int32_t));
+SyncAll&lt;true&gt;();
+</code></pre>
+<li><b>等待 CONTROL_BASE_READY</b>：flag 位置 <code>BaseAckFlagOffset(world, self, target)</code> = <code>baseAckFlagOffset + (target·world+self)·128</code>——<b>与阶段 12 写的 flag 位置对称</b>（阶段 12 写 <code>(sourceServer_·world+source)</code>，这里 target 遍历 server，<code>source=self</code>，在 <code>target=sourceServer_</code> 时重合）。</li>
+<li>读出 <code>BaseAckControlMeta</code>：<code>ingressOffset</code> = 对方算好的<b>发送到对端 proxy 的偏移/长度</b>，写进 plan 的 <code>sendIngressBase/sendIngressBytes</code>（dispatch 用）。<code>serverMaxRows</code> = 目标 server 的<b>最大精确 member 数</b>。</li>
+<li>每核取自己的 <code>localMaxRows</code>（max over targets），存进 workspace 的 <code>MaxRowsScratch(aiv)</code>（13.4 的第 4 区），SyncAll 后 AIV0 汇总。</li>
+<h3>13.18.3 globalCombineRows</h3>
+<pre><code>
+if (aiv == 0U) {
+    uint32_t globalMaxRows = 0U;
+    for (uint32_t worker = 0U; worker &lt; aivNum; ++worker) {
+        auto *value = workspace_ + MaxRowsScratch(worker);
+        cacheReadInvalidate((__gm__ uint8_t *)value, sizeof(int32_t));
+        globalMaxRows = max(globalMaxRows, (uint32_t)*value);
+    }
+    auto *header = (__gm__ PlanHeader *)plan_;
+    header-&gt;globalCombineRows = globalMaxRows;
+    cacheWriteThrough((__gm__ uint8_t *)&amp;header-&gt;globalCombineRows, sizeof(uint32_t));
+}
+</code></pre>
+<li>AIV0 跨 48 个 worker 取 max，写 plan 头的 <code>globalCombineRows</code>。<b>这是"全 rank 一致的最大行数"</b>，combine 据此对齐轮数（08 章）。注意 max 是在<b>本 rank 内的 48 个 AIV 的 localMaxRows</b> 上取的——localMaxRows 已经是对所有 target server 的 max，所以 globalCombineRows = 本 rank 所见所有 server 的 max 行数。</li>
+<h3>13.18.4 回填 member 行号</h3>
+<pre><code>
+const uint32_t packetElements = info_.serverNum * info_.slotsPerServer;   // 2×64=128
+const uint32_t begin = packetElements * aiv / aivNum;
+const uint32_t end = packetElements * (aiv + 1U) / aivNum;
+cacheReadInvalidate(plan_ + info_.packetDescOffset, packetElements * sizeof(SourcePacketDesc));
+cacheReadInvalidate(plan_ + info_.memberDescOffset, packetElements * info_.k * sizeof(MemberDesc));
+for (uint32_t packet = begin; packet &lt; end; ++packet) {
+    const uint32_t target = (packet / info_.slotsPerServer) % info_.serverNum;  // packet/64 % 2
+    const uint32_t slot = packet % info_.slotsPerServer;
+    const uint32_t token = slot;
+    if (token &gt;= info_.bs) continue;
+    CopyPlanToUb(info_.packetDescOffset + packet * PacketElements(), *initUb_, sizeof(SourcePacketDesc));
+    const uint32_t memberCount = (uint32_t)initUb_-&gt;GetValue(2U);
+    if (memberCount &gt; info_.k) continue;   // 与 ReduceLocalCounts 相同的防御
+    auto *ack = self + BaseAckLaneOffset(layout_, info_.epWorldSize, info_.epRankId, target);
+    cacheReadInvalidate(ack, layout_.baseAckStride);
+    const uint32_t expertBegin = target * expertsPerServer_;
+    for (uint32_t m = 0U; m &lt; memberCount; ++m) {
+        const uint32_t mb = info_.memberDescOffset + (packet * info_.k + m) * MemberElements();
+        CopyPlanToUb(mb, *initUb_, sizeof(MemberDesc));
+        const uint32_t expert = (uint32_t)initUb_-&gt;GetValue(0U);
+        // 范围守卫：expert 不属于该 packet 的目标 server 时，无符号减法会回绕，
+        // owner 变成巨大值，*base 读成任意 GM 地址（507035），因此必须跳过。
+        if (expert &lt; expertBegin || expert - expertBegin &gt;= expertsPerServer_) continue;
+        const uint32_t expertInServer = expert - expertBegin;
+        const uint32_t owner = expertInServer / localExperts_;   // 8 专家一块 → owner 卡
+        const uint32_t local = expertInServer % localExperts_;
+        auto *base = (__gm__ int32_t *)(ack + BaseAckOwnerExpertOffset(owner, local, localExperts_));
+        initUb_-&gt;SetValue(1U, initUb_-&gt;GetValue(1U) + *base);
+        CopyUbToPlan(mb, *initUb_, sizeof(MemberDesc));
+    }
+}
+</code></pre>
+<p><b>逐行</b>：</p>
+<ol>
+<li><b>packet 均分 128 个</b>（48 核，每核 2-3 个），target/slot/token 解码：<code>target=(packet/64)%2</code>、<code>token=packet%64</code>（注意 token=slot，因为 plan 按 <code>[BS][server]</code> 排）。</li>
+<li><b><code>token &gt;= bs</code> 跳过</b>：packet 槽按 maxBs 排，本次只有 bs=64，但 plan 容量是 maxBs=64，所以<b>其实不会有</b> token≥64……这个检查是<b>通用性防御</b>（当 bs&lt;maxBs 时，多出来的 packet 槽是残留/未用）。</li>
+<li>读 SourcePacketDesc，<code>memberCount&gt;k</code> 跳过（同 13.10 防御）。</li>
+<li><b>ack lane 读取</b>：<code>self + BaseAckLaneOffset(world, self, target)</code>——之前 13.17 阶段 12 写的 ack 就在这。</li>
+<li><b>member 循环</b>：读 MemberDesc，取 <code>expert</code>。</li>
+<li><b>范围守卫</b>（L1143-1147）：<code>expert &lt; expertBegin || expert-expertBegin &gt;= expertsPerServer_</code> 则跳过。注释说明了<b>真正的 bug 场景</b>：若 member 的 expert 不属于该 packet 的目标 server，<code>expert-expertBegin</code> 无符号回绕成巨大值，<code>owner</code> 巨大，<code>ack+BaseAckOwnerExpertOffset(owner,...)</code> 就成了任意 GM 地址，读到垃圾值甚至 507035 越界错误。<b>这是"严谨性"的活例子</b>：阶段 3 的防御只丢越界 expert（≥256），但<b>属于另一个 server 的合法 expert</b>（如 expert 130 但 packet 目标是 server0）必须在这里拦——它来自 13.10 中专家映射的正确性保证，但代码仍防御式检查。</li>
+<li><code>expertInServer = expert - expertBegin</code>（0..127），<code>owner = expertInServer/8</code>、<code>local = expertInServer%8</code>：<b>目标 owner 卡与本地专家号</b>。</li>
+<li><code>base = ack + BaseAckOwnerExpertOffset(owner, local, 8)</code> = <code>ack + 32 + (owner·8+local)·4</code>——<b>目标 owner 算好的该专家起始行</b>。</li>
+<li><code>memberDesc.expertRow = localRow + *base</code>：<code>localRow</code> 是阶段 3/10 算好的"该 member 在此专家内的序号"，加上专家起始行 = <b>最终全局行号</b>，写回 plan。</li>
+<li>全部完成后，plan 的 memberDesc.expertRow 就是 dispatch 用来写 recv_x 的行号。</li>
+<hr>
+<h2 id="13.19">13.19 入口函数（L1187-1265）</h2>
+<pre><code>
+extern "C" __global__ __aicore__ void notify_dispatch_normal_layered(
+    GM_ADDR roceContext, GM_ADDR topkIdx, GM_ADDR recvTokensPerExpert, GM_ADDR layeredPlan,
+    GM_ADDR expertTotalCount, GM_ADDR workspace, GM_ADDR tiling)
+{
+    REGISTER_TILING_DEFAULT(NotifyDispatchNormalLayeredTilingData);
+    // TPipe 必须先于 GET_TILING_DATA 构造：tiling 拷贝通过 GetTPipePtr() 解析 UB staging
+    // 缓冲；缓冲池未初始化时拷贝作用于陈旧的 UB 地址，是 507035 类错误（与 bs/topk/
+    // expert/hidden/网络均无关）。cam_moe_dispatch_normal_layered 入口同样如此排序。
+    TPipe pipe;
+    PipeBarrier&lt;PIPE_ALL&gt;();
+    PipeBarrier&lt;PIPE_ALL&gt;();
+    if (TILING_KEY_IS(23)) {
+        PipeBarrier&lt;PIPE_ALL&gt;();
+        PipeBarrier&lt;PIPE_ALL&gt;();
+        GET_TILING_DATA_WITH_STRUCT(NotifyDispatchNormalLayeredTilingData, data, tiling);
+        PipeBarrier&lt;PIPE_ALL&gt;();
+        PipeBarrier&lt;PIPE_ALL&gt;();
+#ifdef __DAV_C310__
+        TBuf hcommUb;
+        pipe.InitBuffer(hcommUb, kHcommUbBytes);
+#endif
+        TBuf rdmaUb;
+        pipe.InitBuffer(rdmaUb, 64U);
+        TBuf sharedWorkUb;
+        pipe.InitBuffer(sharedWorkUb, kSharedWorkUbBytes);
+        auto doorbell = rdmaUb.GetWithOffset&lt;uint64_t&gt;(1U, 0U);
+        // DataCopyPad 读出侧（UB-&gt;GM）要求 32B 对齐；head 不能和 doorbell 挤在同一
+        // 32B 块（原来的偏移 16 会让搬运指令访问未对齐的 UB 地址）。
+        auto head = rdmaUb.GetWithOffset&lt;uint32_t&gt;(1U, 32U);
+        auto initTensor = sharedWorkUb.GetWithOffset&lt;int32_t&gt;(kInitTileElements, 0U);
+        auto reduceSrcTensor = sharedWorkUb.GetWithOffset&lt;int32_t&gt;(kReduceTileElements, 0U);
+        auto reduceAccTensor = sharedWorkUb.GetWithOffset&lt;int32_t&gt;(kReduceTileElements, kReduceTileBytes);
+        auto aggregateCopyTensor = sharedWorkUb.GetWithOffset&lt;uint8_t&gt;(kAggregateCopyTileBytes, 0U);
+        auto expertPrefixTensor = sharedWorkUb.GetWithOffset&lt;int32_t&gt;(kMaxPrefixExperts, kReduceTileBytes);
+        auto packetPrefixTensor = sharedWorkUb.GetWithOffset&lt;int32_t&gt;(kMaxPrefixServers, kReduceTileBytes + kExpertPrefixBytes);
+        auto memberPrefixTensor = sharedWorkUb.GetWithOffset&lt;int32_t&gt;(kMaxPrefixServers, kReduceTileBytes + kExpertPrefixBytes + kServerPrefixBytes);
+#ifdef __DAV_C310__
+        auto hcommTensor = hcommUb.Get&lt;uint8_t&gt;();
+#else
+        auto hcommTensor = aggregateCopyTensor;   // A3：hcomm UB 与 aggregateCopy 复用
+#endif
+        NotifyDispatchNormalLayered op;
+        PipeBarrier&lt;PIPE_ALL&gt;();
+        PipeBarrier&lt;PIPE_ALL&gt;();
+        op.Init(roceContext, topkIdx, layeredPlan, recvTokensPerExpert, expertTotalCount, workspace,
+                data.layered, doorbell, head, initTensor, reduceSrcTensor, reduceAccTensor, aggregateCopyTensor,
+                hcommTensor, packetPrefixTensor, memberPrefixTensor, expertPrefixTensor);
+        PipeBarrier&lt;PIPE_ALL&gt;();
+        PipeBarrier&lt;PIPE_ALL&gt;();
+        op.Process();
+        PipeBarrier&lt;PIPE_ALL&gt;(); PipeBarrier&lt;PIPE_ALL&gt;(); PipeBarrier&lt;PIPE_ALL&gt;(); PipeBarrier&lt;PIPE_ALL&gt;();
+        op.DrainPoint(1406U, 0U);
+    }
+}
+</code></pre>
+<p><b>逐项</b>：</p>
+<li><b>签名顺序与 op prototype 一致</b>（L1187-1194 注释强调）：inputs <code>roce_context, topk_idx</code>，outputs <code>recvTokensPerExpert, layeredPlan, expertTotalCount</code>，再 <code>workspace, tiling</code>。<b>若调换两个 plan 输出，<code>plan_</code> 会指向只有 8 个 int32 的 recvTokensPerExpert 张量，plan 所有偏移（memberDescOffset=948 等）全部越界</b>，读回垃圾计数——这是注释里点名的经典错误，值得记录。</li>
+<li><b><code>TPipe</code> 必须先于 <code>GET_TILING_DATA_WITH_STRUCT</code></b>（L1202-1207 注释）：tiling 数据拷贝用 <code>GetTPipePtr()</code> 解析 UB staging 缓冲，缓冲池未初始化时是陈旧 UB 地址 → 507035 类错误。<b>这是 507035 的又一类成因</b>（与 13.18 的地址回绕成因不同）。</li>
+<li><b><code>TILING_KEY_IS(23)</code></b>：必须与 tiling 的 <code>SetTilingKey(23U)</code> 一致（12 章）。声明 key 才会让算子编译器生成 <code>_23</code> funcEntry，否则只有默认 key-0 入口。</li>
+<li><b>UB 布局</b>（120KB sharedWorkUb + 64B rdmaUb）：</li>
+<table>
+<tr><th>Tensor</th><th>类型/元素</th><th>UB 偏移</th><th>复用关系</th></tr>
+<tr><td>initTensor</td><td>int32[15360]</td><td>0</td><td>与 reduceSrc/aggregateCopy 重叠（不同阶段用）</td></tr>
+<tr><td>reduceSrcTensor</td><td>int32[15360]</td><td>0</td><td></td></tr>
+<tr><td>reduceAccTensor</td><td>int32[15360]</td><td>60KB</td><td>归约累加器独占后半</td></tr>
+<tr><td>aggregateCopyTensor</td><td>u8[61440]</td><td>0</td><td></td></tr>
+<tr><td>expertPrefixTensor</td><td>int32[1024]</td><td>60KB</td><td>4KB</td></tr>
+<tr><td>packetPrefixTensor</td><td>int32[32]</td><td>60KB+4KB</td><td>128B</td></tr>
+<tr><td>memberPrefixTensor</td><td>int32[32]</td><td>60KB+4KB+128B</td><td>128B</td></tr>
+<tr><td>doorbell</td><td>u64</td><td>0（rdmaUb）</td><td></td></tr>
+<tr><td>head</td><td>u32</td><td>32（rdmaUb）</td><td></td></tr>
+</table>
+<ul>
+<li><b>head 必须放在 32B</b>（L1230-1233）：DataCopyPad 的 UB 读侧要求 32B 对齐；原偏移 16 会让 doorbell/head 搬运访问未对齐 UB 地址（已证实，源码注释）。doorbell 在 0 占 8B，head 在 32（下一 32B 块）。</li>
+<li><b>A3 的 hcommTensor = aggregateCopyTensor</b>：A3 无 hcomm（<code>kHcommUbBytes=0</code>），把 A5 专用 UB 复用给 aggregateCopy——<b>同一个物理 UB 不同用途分时复用</b>，是 120KB 预算能塞下这么多张量的原因。</li>
+<li>5. <b><code>op.Init(...)</code> 参数顺序</b>：<code>(roceContext, topkIdx, layeredPlan, recvTokensPerExpert, expertTotalCount, workspace, data.layered, ...)</code>——注意与入口签名不同（Init 把 layeredPlan 放在 recvTokensPerExpert 前），因为 Init 内部按形参名绑定，无影响。</li>
+<li>6. <b>两两 PipeBarrier 包裹 op.Init/Process</b>：确保 Init 的 UB 写入与 Process 的读取、以及 tiling 拷贝之间全部排序。</li>
+<li>7. <b>DrainPoint(1406U,0U)</b>：流水末端，前 16 个 AIV 排空 PIPE_ALL。</li>
+<hr>
+<h2 id="13.20">13.20 与 08/09/12 章交叉对照与严谨性备注</h2>
+<h3>13.20.1 本文件用到的窗口/plan 常量（bs=64 工作例，全部已证实）</h3>
+<table>
+<tr><th>符号</th><th>值</th><th>来源</th></tr>
+<tr><td>controlStride / controlBytes</td><td>640 / 40960</td><td>08 章 window_layout（tiling 传入）</td></tr>
+<tr><td>baseAckStride / baseAckOffset</td><td>640 / 40960</td><td>08 章</td></tr>
+<tr><td>controlFlagOffset / baseAckFlagOffset</td><td>81920 / 90112</td><td>08 章</td></tr>
+<tr><td>proxyAggregateOffset / Stage / Flag</td><td>100352 / 98304 / 102400</td><td>08 章</td></tr>
+<tr><td>proxyAggregateStride</td><td>128</td><td>08 章</td></tr>
+<tr><td>baseAckStageOffset / OwnerRowsOffset / SliceStride / ProxyStride</td><td>102528 / 256 / 128 / 384</td><td>08 章</td></tr>
+<tr><td>baseAckFanoutOffset / OwnerStride / FlagOffset</td><td>108672 / 384 / 114816</td><td>08 章</td></tr>
+<tr><td>dispatchPayloadOffset / capacity</td><td>114944 / 3714176</td><td>08 章</td></tr>
+<tr><td>countSlice_ / packetSlice_</td><td>256 / 2</td><td>13.4</td></tr>
+<tr><td>countSlicePadded_ / packetSlicePadded_ / memberCountSlicePadded_</td><td>256 / 32 / 32</td><td>13.4</td></tr>
+<tr><td>counterBytes（workspace 计数区）</td><td>67584 B</td><td>13.4 + 12 章</td></tr>
+<tr><td>aivNum</td><td>48</td><td>tiling <code>GetCoreNumAiv()</code>（已证实）</td></tr>
+<tr><td>planElements</td><td>73684</td><td>09 章 MakePlanLayout（本会话已重算核对）</td></tr>
+<tr><td>recordStride</td><td>14400</td><td>tiling（h×2+k×4+k×4）</td></tr>
+<tr><td>DispatchBatchMeta</td><td>32B</td><td>plan.h static_assert（<b>已修正：非 24B</b>）</td></tr>
+<tr><td>plan 偏移链</td><td>32/34/36/164/420/428/436/948/4020/4022/4026/4030/4032/4036/4040/4044/4048/4050/4052/8148/73684</td><td>09 章（<b>本会话重算，修正了旧摘要 4024/4030/4036 等错误值</b>）</td></tr>
+</table>
+<h3>13.20.2 三个 507035 成因对照（本文件内）</h3>
+<table>
+<tr><th>场景</th><th>位置</th><th>成因</th><th>防护</th></tr>
+<tr><td>member expert 与 packet target 不匹配</td><td>13.18.4</td><td>无符号减法回绕 → owner 巨大 → 读任意 GM 地址</td><td>`expert&lt;expertBegin \</td><td>\</td><td>expert-expertBegin&gt;=expertsPerServer_` 守卫</td></tr>
+<tr><td>TPipe 晚于 GET_TILING_DATA</td><td>13.19</td><td>tiling 拷贝用未初始化缓冲池的陈旧 UB 地址</td><td><code>TPipe pipe;</code> 先构造</td></tr>
+<tr><td>UB 搬运未对齐</td><td>13.19 doorbell/head</td><td>DataCopyPad 读侧 32B 对齐要求</td><td>head 放 UB 偏移 32</td></tr>
+</table>
+<h3>13.20.3 正确性闭环：flag 位置公式自洽</h3>
+<p>阶段 6 写 <code>ControlFlagOffset(world, self, target)</code>；阶段 7 读 <code>ControlFlagOffset(world, source, sourceServer_)</code>，在 <code>source</code> 取"server s 同号卡"时与前者重合。阶段 12 写 / 阶段 13 读 <code>BaseAckFlagOffset</code> 同理。<b>同一 flag 槽位由"发送方的 (target=对方, self)" 与 "接收方的 (source=发送方, target=自己)" 双视角指向同一个地址</b>，这是 flag 协议能工作的根本（已证实，公式见 plan.h L491-500）。</p>
+<h3>13.20.4 已证实 / 推断 / 手算三分类</h3>
+<p><b>已证实（源码/注释/static_assert 直接可证）</b>：所有常量值、窗口与 plan 偏移、<code>MakePlanLayout</code>/<code>DispatchBatchPayloadBytes</code>/各 Offset 公式、flag 位置对称性、<code>kHcommUbBytes=0</code>（A3）、<code>aivNum=48</code>、<code>counterBytes=67584</code>、A3 hcommTensor 复用 aggregateCopy、head 32B 对齐、TPipe 顺序要求、13.18 的范围守卫与 13.10 的 memberCount&gt;k 防御、DrainPoint 前 16 AIV。</p>
+<p><b>推断（无运行时证据，仅从代码结构推导）</b>：</p>
+<li><code>Wait</code> 无超时：协议假设 peer 必然发来 flag；若 peer 崩溃则死等（host 侧兜底）。</li>
+<li>满载工作例（928544 / 1857088 / 2785632）基于"每 server 64 packet、512 member"的假设，真实值随 topk 数据变化。</li>
+<li><code>expertAlignment</code> 在 A3 运行配置下的具体值（12 章 InferNotify 不一致处已记录）。</li>
+<p><b>手算（已重算并三方核对）</b>：plan 偏移链（MakePlanLayout 逐行重算 ↔ tiling cc 恒等式 ↔ 12 章表格，total=73684 一致）；DispatchBatchPayloadBytes 满载例；workspace 各片字节数。</p>
+<h3>13.20.5 遗留问题</h3>
+<ol>
+<li><b>16 章验收时实测 requiredBytes</b> 是否与 08 章手算的 <code>2,002,779,776</code> 完全一致（当前为手算值，未跑真机）。</li>
+<li><code>DispatchBatchMeta</code> 的 <code>reserved</code> 与 <code>ingressOffsetLo/Hi</code> 字段在本文件未被写入（notify 只当它们是 0），dispatch kernel（14 章）会写/读它们——14 章验证。</li>
+<li><code>localExpertOffset</code> 语义在 13.15 是"紧凑 recv_x 起始行"，与 12 章 tiling 校验 <code>localExpertOffset &lt;= localExpertCount</code> 一致。</li>
+<h3>13.20.6 本文件与 12 章的不一致核对（无新增不一致）</h3>
+<p>12 章记录的 InferNotify <code>get(9U)</code> 当 maxBs 用的不一致<b>在本文件不受影响</b>：kernel 的 <code>info_.maxBs</code> 来自 tiling data（正确值），plan 容量校验在 tiling 侧 <code>ValidPlanLayout</code>。InferShape 偏大的 plan 张量只是分配偏大，不会传入 kernel 造成错误。</p>
+<hr>
+<div class="note">下一章：14 · dispatch kernel（cam_moe_dispatch_normal_layered.cpp）——消费本章产出的 plan，把 token 数据搬运到目标 server 的紧凑 payload 区。</div>
+
+</main>
+</div>
+</body>
+</html>

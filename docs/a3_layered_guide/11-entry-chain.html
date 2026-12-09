@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>11 · 入口链：从 Python 一行调用到 aclnn（谁在什么时候决定分层）</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+h4{font-size:14px;margin:16px 0 6px;color:#b9c6da}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+pre code{background:transparent;padding:0}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+b{color:#e6ebf5}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <a href="06-compare.html">06 · 实现对照</a>
+  <a href="07-call-trace.html">07 · 调用顺序与打点</a>
+  <a href="08-window-model.html">08 · 窗口模型</a>
+  <a href="09-plan-abi.html">09 · plan ABI</a>
+  <a href="10-comm-transport.html">10 · 通信适配层</a>
+  <a href="11-entry-chain.html">11 · 入口链（本页）</a>
+  <a href="12-tiling-host.html">12 · tiling/host</a>
+  <a href="13-notify-kernel.html">13 · notify kernel</a>
+  <a href="14-dispatch-kernel.html">14 · dispatch kernel</a>
+  <a href="15-combine-kernel.html">15 · combine kernel</a>
+  <a href="16-constants-verification.html">16 · 常量与验收</a>
+  <h3>本页跳转</h3>
+  <a href="#11.0">11.0 三层入口，各管什么</a>
+  <a href="#11.1">11.1 第 1 层：Python 策略（normal_strategy.py）</a>
+  <a href="#11.2">11.2 第 2 层：C++ Buffer（deep_ep.cpp）</a>
+  <a href="#11.3">11.3 `layered_config.hpp`：host 与 device 的 ABI 镜像</a>
+  <a href="#11.4">11.4 第 3 层：aclnn 三个入口</a>
+  <a href="#11.5">11.5 完整调用顺序（一次 dispatch+combine）</a>
+  <a href="#11.6">11.6 严谨性备注</a>
+</nav>
+<main>
+<h1>11 · 入口链：从 Python 一行调用到 aclnn（谁在什么时候决定分层）</h1>
+<div class="note">本讲对象：<code>python/deep_ep/deep_ep/strategies/normal_strategy.py</code>、<code>csrc/deepep/deep_ep.cpp</code><br>（构造函数 / <code>GetLayeredProtocol</code> / <code>layered_topology</code> / <code>internode_dispatch</code> / <code>internode_combine</code>）、<br><code>csrc/deepep/layered_config.hpp</code>、三个 <code>op_api/aclnn_*layered.cpp</code>。<br>目标：看清楚"分层模式在哪一层被打开、由哪个环境变量、经过哪些断言、最终变成哪些 aclnn 传参"。</div>
+<hr>
+<h2 id="11.0">11.0 三层入口，各管什么</h2>
+<pre><code>
+第 1 层 Python（normal_strategy.py）   —— 决定"走不走分层"，做 BF16-only 门禁
+第 2 层 C++ Host（deep_ep.cpp）        —— 解析拓扑、算 max_bs/plan、按顺序发 3 个 aclnn
+第 3 层 aclnn（op_api/*.cpp）          —— 设置 HCCL server type=MTE，转调 aclnnop
+</code></pre>
+<p>三层的分工不是随意切的：Python 知道自己传的 dtype/quant，C++ 知道 rank/world 与 tensor 形状，</p>
+<p>aclnn 知道 CANN 的 HCCL 接口。<b>每层只做自己能可靠判断的事</b>，避免错层判断带来的误杀或漏判。</p>
+<hr>
+<h2 id="11.1">11.1 第 1 层：Python 策略（normal_strategy.py）</h2>
+<h3>11.1.1 开关：<code>num_rdma_ranks &gt; 1</code></h3>
+<pre><code>
+if self.runtime.get_num_rdma_ranks() &gt; 1:      # 跨机
+    ...
+    return self._internode_dispatch(...)
+return self._intranode_dispatch(...)
+</code></pre>
+<p><code>get_num_rdma_ranks()</code> 来自 C++ Buffer 的 <code>num_rdma_ranks</code>（见 11.2）。<b>判据是"rdma rank 数 &gt; 1"</b>，</p>
+<p>不是"低延迟模式"、不是"是否有环境变量"。</p>
+<p>为什么用它？因为在 A2/A3 的分层语境里，<code>num_rdma_ranks</code> 语义就是"跨机的 server 数"——</p>
+<div class="note">1 就意味着至少两个 server、需要 level1 跨机链路。这是最直接的物理判据。</div>
+<h3>11.1.2 BF16/FP16 门禁（L103-112 附近）</h3>
+<pre><code>
+if self.runtime.get_num_rdma_ranks() &gt; 1:
+    if quant_mode not in (None, "bf16") or isinstance(x, tuple) or int8_flag:
+        raise ValueError("normal layered dispatch currently supports BF16/FP16 only")
+</code></pre>
+<p>三个触发条件：</p>
+<ul>
+<li><code>quant_mode not in (None, "bf16")</code>：调用方显式要了 fp8/int8 量化。</li>
+<li><code>isinstance(x, tuple)</code>：Python 侧把"数据+scale"打包成 tuple 传入，即量化数据。</li>
+<li><code>DEEP_NORMAL_MODE_USE_INT8_QUANT=1</code>：环境变量强制 int8。</li>
+<p><b>为什么必须在 Python 侧拦？</b> 因为 C++ 的断言（11.2.3）虽然也会拦，但 Python 侧先拦能在<b>分配大 tensor 之前</b>失败，</p>
+<p>避免"先花几十 GB 分配、再报错"；且报错信息能带上 Python 调用栈，定位更快。</p>
+<p>C++ 侧同样的断言（deep_ep.cpp L770-773）是<b>第二道防线</b>，防止有绕过 Python 的 C++ 调用方。</p>
+<h3>11.1.3 <code>_internode_dispatch</code> / <code>_internode_combine</code> 只是转调</h3>
+<pre><code>
+def _internode_dispatch(self, ...): return self.runtime.internode_dispatch(...)
+def _internode_combine(self, ...):  return self.runtime.internode_combine(...)
+</code></pre>
+<p><code>self.runtime</code> 是绑定 C++ <code>Buffer</code> 的对象。真正逻辑在 C++（11.2）。</p>
+<hr>
+<h2 id="11.2">11.2 第 2 层：C++ Buffer（deep_ep.cpp）</h2>
+<h3>11.2.1 构造函数：分层模式在此确定（L81-114）</h3>
+<pre><code>
+soc_version = op::GetCurrentPlatformInfo().GetSocVersion();
+num_rdma_ranks = 1; num_nvl_ranks = num_ranks; rdma_rank = rank; nvl_rank = rank;
+if (soc_version == ASCEND910B) { ...A2 固定 8 卡一组... }
+
+const bool isA3OrA5 = soc_version == ASCEND910_93 || soc_version == ASCEND950;
+if (isA3OrA5 &amp;&amp; std::getenv("DEEPEP_LAYERED_RANKS_PER_SERVER") != nullptr) {
+    const LayeredTopology topology = layered_topology(rank, num_ranks);
+    num_rdma_ranks = topology.server_num;
+    num_nvl_ranks = topology.ranks_per_server;
+    rdma_rank = rank / topology.ranks_per_server;
+    nvl_rank = rank % topology.ranks_per_server;
+    layered_mode = num_rdma_ranks &gt; 1;
+    if (layered_mode) layered_protocol = GetLayeredProtocol(soc_version);
+}
+</code></pre>
+<p>逐句：</p>
+<li><b>默认</b>：<code>num_rdma_ranks=1</code>，即"不分层、全节点内"。这样未设环境变量时行为与老路径完全一致（安全默认）。</li>
+<li><b>A2</b>：<code>ASCEND910B</code> 按 <code>A2_MAX_HCCS_PEERS</code>（通常 8）切组，与 A3 的 <code>DEEPEP_LAYERED_RANKS_PER_SERVER</code> 是<b>两套机制</b>，</li>
+<p>  不要混淆。</p>
+<li><b>A3/A5</b>：只有 <code>DEEPEP_LAYERED_RANKS_PER_SERVER</code> <b>环境变量存在</b>时才尝试分层。</li>
+<p>  这不是"有变量就分层"——<code>layered_mode = server_num &gt; 1</code> 才是最终判据：单机（server_num=1）设了变量也不会进入分层。</p>
+<li><code>rdma_rank</code>（全局 server 号）= <code>rank / ranks_per_server</code>；<code>nvl_rank</code>（节点内号）= <code>rank % ranks_per_server</code>。</li>
+<p>  <b>这两个式子是后面所有"同号卡"地址计算的地基</b>：跨机只连 <code>rdma_rank</code> 相同、<code>nvl_rank</code> 相同的卡。</p>
+<h3>11.2.2 协议选择：<code>GetLayeredProtocol</code>（L48-69）</h3>
+<pre><code>
+if (socVersion == ASCEND910_93) {
+    assert(value == nullptr || strcmp(value,"roce")==0);   // A3 只允许 roce（或未设）
+    return CAM_MOE_LAYERED_PROTOCOL_ROCE;
+}
+if (socVersion == ASCEND950 &amp;&amp; value==nullptr) return ROCE;
+if (value &amp;&amp; strcmp(value,"roce")==0) return ROCE;
+if (socVersion == ASCEND950 &amp;&amp; value &amp;&amp; strcmp(value,"uboe")==0) return UBOE;
+assert(false);   // 非法组合
+</code></pre>
+<li><b>A3 强制 roce</b>：A3 没有 UBOE 数据面（UBOE 是 A5 的 Unified Bus over Ethernet 路径）。</li>
+<p>  如果用户在 A3 上写 <code>DEEPEP_LAYERED_PROTOCAL=uboe</code>，这里直接断言失败，而不是"忽略变量悄悄用 roce"——</p>
+<p>  静默降级会让用户以为在用 UBOE，得到错误的性能预期。</p>
+<li><b>A5</b>：可 roce 可 uboe，默认 roce。UBOE 需要显式设置。</li>
+<li>这个分支保证：下游 <code>layered_context_manager-&gt;Create(..., layered_protocol, ...)</code>（仅 A5）拿到的协议一定与 SoC 匹配。</li>
+<h3>11.2.3 A5-only 的 hcomm 上下文（L126-160）</h3>
+<pre><code>
+const bool layeredEngineSoc = (soc_version == ASCEND950);
+if (layered_mode &amp;&amp; layeredEngineSoc) {
+    ... HcomGetCommHandleByGroup / HcclGetCommName ...
+    layered_context_manager = std::make_unique&lt;LayeredCommContextManager&gt;();
+    LayeredCommResource resource;
+    const HcclResult contextRet = layered_context_manager-&gt;Create(
+        layeredComm, contextTag, layered_protocol, num_nvl_ranks, 1U, resource);
+    HCCL_CHECK(contextRet);
+    layered_window_bytes = resource.windowBytes;
+    ... layered_context = from_blob(resource.engineContext, {elements}, int_options);
+}
+</code></pre>
+<p><b>A3 绝不进入这个块</b>。为什么？L127-134 注释给了三条理由（本仓作者原话意译）：</p>
+<ol>
+<li>A5 分层数据面跑在 hcomm channel 上，需要 AIV engine 上下文绑定到算子所在通信域；</li>
+<li>A3（910_93）<b>没有 <code>COMM_ENGINE_AIV</code> 后端</b>，<code>HcclEngineCtxGet</code> 返回 <code>HCCL_E_PARA</code>；</li>
+<li>A3 的通信域由 op_host tiling 用 <code>Mc2CcTilingConfig</code> 声明 <code>AlltoAll=level1:hierarchy + AIV_ENGINE</code>、</li>
+<p>   aclnn 设 server type=MTE 建立；kernel 用 <code>GetHcclContext</code> 读 <code>aiRMAInfo</code> 直接发 RDMA WQE，</p>
+<p>   <b>不用任何 <code>Hccl&lt;AICPU&gt;</code> 对象</b>。</p>
+<p>所以 A3 上没有 <code>layered_context</code>（C++ 侧）。但 dispatch 需要把这个"上下文 tensor"作为输入传给 aclnn——</p>
+<p>A3 分支在 <code>internode_dispatch</code> 里做了兜底（11.2.4 的 L789-791：<code>at::empty({1})</code> 占位）。</p>
+<p>这是"接口统一、平台分支填不同内容"的写法：A3 传一个哑元，kernel 也不读它（A3 kernel 的 Init 走 <code>aiRMAInfo</code> 分支）。</p>
+<p><b>这是 G1/G11 的核心</b>：A3 不创建、不依赖 hcomm engine context；缺失时不是崩溃，而是用占位 tensor。</p>
+<h3>11.2.4 <code>internode_dispatch</code>：一次 dispatch 的完整 host 编排（L769-854）</h3>
+<pre><code>
+if (layered_mode) {
+    EP_HOST_ASSERT_S(!use_quant, ...);                       // 第二道 BF16 门禁
+    EP_HOST_ASSERT_S(dtype==BF16||Half, ...);
+    EP_HOST_ASSERT_S(expert_alignment &gt; 0, ...);
+    const int64_t max_bs = round * per_round_tokens;          // 关键：max_bs 的定义
+    EP_HOST_ASSERT_S(max_bs &gt; 0, ...);
+    const int32_t slots_per_server = static_cast&lt;int32_t&gt;(max_bs);   // slots=max_bs
+
+    char hcom_ep_name[HCOMM_NAME_LEN];                        // 取 EP 通信域名
+    ...
+#ifdef __DAV_C310__
+    EP_HOST_ASSERT_S(layered_context.defined(), ...);         // A5 必须有真上下文
+#else
+    if (!layered_context.defined()) layered_context = at::empty({1}, int_options);  // A3 占位
+#endif
+
+    const auto plan_layout = layered_plan_layout(max_bs, num_topk, num_experts,
+                                                 num_ranks, num_rdma_ranks, max_bs);   // slots=max_bs
+    auto recv_tokens_per_expert_i32 = at::empty({num_local_experts}, int_options);
+    auto plan = at::empty({plan_layout.total}, int_options);
+    auto expert_total = at::empty({1}, int_options);
+    const int64_t epoch = ++layered_epoch;                    // 每批自增
+
+    EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered, layered_context, expert_ids, hcom_ep_name,
+                 notify_rank_size, notify_rank_id, notify_ranks_per_server, notify_moe_experts,
+                 notify_slots_per_server, epoch, notify_hidden, notify_max_bs, notify_expert_alignment,
+                 recv_tokens_per_expert_i32, plan, expert_total);
+
+    const int64_t actual_total = expert_total.to(at::kCPU).item&lt;int32_t&gt;();   // 回读全局 compact 行数
+    EP_HOST_ASSERT_S(actual_total &gt;= 0, ...);
+    const int64_t recv_rows = std::max(actual_total, 1);      // 至少 1 行（空 batch 也要给合法 tensor）
+
+    auto recv_x = at::empty({recv_rows, hidden}, x.options());                 // 实际接收容量
+    auto recv_topk_idx_i32 = at::full({recv_rows, num_topk}, INVALID_SLOT, int_options);
+    auto recv_topk_weights = at::zeros({recv_rows, num_topk}, float);
+
+    EXEC_NPU_CMD(aclnnCamMoeDispatchNormalLayered, layered_context, new_x, new_topk_weights, expert_ids, plan,
+                 hcom_ep_name, ep_world, ep_rank, hcom_ep_name, moe_experts, ranks_per_server, max_bs,
+                 recv_x, recv_topk_idx_i32, recv_topk_weights);
+    ...
+    return { recv_x, empty_scales, recv_topk_idx, recv_topk_weights, compact_counts,
+             empty_src_idx, plan, plan.narrow(local_expert_count,...), plan.narrow(local_expert_offset,...),
+             recv_tokens_per_expert_i32, handle_marker, empty_event };
+}
+</code></pre>
+<p>逐点解释"为什么"：</p>
+<ul>
+<li><b><code>max_bs = round * per_round_tokens</code></b>：这是本仓对"每 rank 每批最大 token"的定义。</li>
+<p>  默认 <code>round=1, per_round_tokens=8192</code>（构造函数 L173-175），即默认 max_bs=8192。</p>
+<p>  但测试脚本会把它调小（如 64/256），因为窗口随 max_bs 增长。<b><code>max_bs</code> 是窗口容量的直接输入</b>：</p>
+<p>  <code>slots_per_server = max_bs</code>，进而 <code>localPartialBytes = 1024 × slots × 28704</code>。</p>
+<p>  这是"为什么 4096 tokens 会爆 128GB 窗口"的最上游：<code>DEEPEP_NORMAL_LONG_SEQ_PER_ROUND_TOKENS</code> 或 max_bs 直接进窗口公式。</p>
+<li><b><code>slots_per_server = max_bs</code></b>：tiling 里强制 <code>slots == maxBs</code>（见 12 章），即每轮槽位等于整批容量。</li>
+<p>  这简化了"token→slot"映射：slot 号直接用 token 在批内的下标。</p>
+<li><b><code>epoch = ++layered_epoch</code></b>：每批 +1，写进 plan header，供接收方 <code>ComposeFlag</code> 区分新旧批次（见 09.2.1）。</li>
+<li><b><code>plan = at::empty({plan_layout.total})</code></b>：plan tensor 大小由 <code>layered_plan_layout</code> 算（=MakePlanLayout 的 total），</li>
+<p>  是 int32 元素数。与 C++ 侧 <code>kLayered*</code> 常量严格对应（见 layered_config.hpp L13-17）。</p>
+<li><b>必须"notify → 回读 expert_total → 再 dispatch"三步串行</b>：dispatch 需要先知道 <code>recv_rows</code>（接收缓冲多大）</li>
+<p>  才能分配 <code>recv_x</code>。<code>expert_total</code> 是 notify 算出的全局 compact 行数，<code>to(at::kCPU)</code> 强制一次 D2H 同步。</p>
+<p>  <b>这是当前实现的同步点，也是性能瓶颈之一</b>（05/07 文档记录 notify 平均 5503us 的主因之一）。</p>
+<li><b><code>recv_rows = max(actual_total, 1)</code></b>：即使 0 个 token，也返回 1 行，避免 <code>at::empty({0, hidden})</code> 在后续 kernel 里</li>
+<p>  出现 0 步长导致的除法/映射异常。</p>
+<h3>11.2.5 <code>internode_combine</code>：ABI 校验 + 单 aclnn（L995-1052）</h3>
+<pre><code>
+if (layered_mode) {
+    EP_HOST_ASSERT_S(expand_scales 是 1 个 int 且值 == 0x4C48444C("LHDL"), ...);  // 确认是 layered dispatch 的产物
+    auto plan_header_cpu = send_head.narrow(0,0,32).to(at::kCPU).contiguous();
+    const auto *plan_header = reinterpret_cast&lt;const PlanHeader *&gt;(plan_header_cpu.data_ptr&lt;int32_t&gt;());
+    EP_HOST_ASSERT_S(
+        plan_header-&gt;magic == PLAN_MAGIC &amp;&amp; plan_header-&gt;version == PLAN_VERSION &amp;&amp;
+        plan_header-&gt;worldSize == num_ranks &amp;&amp; plan_header-&gt;rankId == rank &amp;&amp;
+        plan_header-&gt;ranksPerServer == num_nvl_ranks, ...);      // 拓扑必须与当前 Buffer 一致
+
+    EP_HOST_ASSERT_S(x.dim()==2 &amp;&amp; x.is_contiguous() &amp;&amp; x.size(1)==plan_header-&gt;hiddenSize, ...);
+    // 行数必须等于各 expert 计数之和
+    int64_t expected_rows = sum(countOuter); assert(x.size(0) == max(expected_rows,1));
+    EP_HOST_ASSERT_S(topk_idx.size(0) == plan_header-&gt;bs, ...);
+
+    const int64_t owner_capacity = std::max(plan_header-&gt;globalCombineRows, 1);
+    auto combined_x = torch::empty({plan_header-&gt;bs, plan_header-&gt;hiddenSize}, x.options());
+    const int64_t invocation_id = ++layered_combine_epoch;
+    const int64_t window_capacity = layered_window_bytes;
+
+    EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name,
+                 num_ranks, rank, hcom_ep_name, combine_moe_experts, combine_real_max_bs,
+                 round, per_round_tokens, num_nvl_ranks, topk, combine_max_bs,
+                 owner_capacity, invocation_id, window_capacity, combined_x);
+}
+</code></pre>
+<li><b>"LHDL" handle 校验</b>：combine 必须消费"由同一次 layered dispatch 产生的 plan"。若传入的是别的路径的 tensor</li>
+<p>  （例如非分层 dispatch 的 output），magic 不对 → 直接报错，而不是用错 ABI 读 plan 导致乱码。</p>
+<li><b>plan_header 回读校验（magic/version/worldSize/rankId/ranksPerServer）</b>：防止"A 卡的 plan 被 B 卡拿来 combine"</li>
+<p>  这种拓扑错配。<code>rankId == rank</code> 确保这是本卡的 plan。</p>
+<li><b>expected_rows = Σ countOuter</b>：combine 的输入 x 行数必须精确等于"各 local expert 实际收到的 member 数之和"。</li>
+<p>  这是对 dispatch 输出形状的二次确认（dispatch 用 <code>recv_rows</code> 分配，combine 再验证一遍）。多一行少一行都报错。</p>
+<li><b><code>owner_capacity = max(globalCombineRows, 1)</code></b>：combine 的 owner 暂存区按"全局 compact 行数"预留（该值由 notify 的 BaseAck 回程算出，</li>
+<p>  写进 plan_header）。为什么用全局值而不是本 rank 的？因为一个 owner 可能收到来自任意源 rank 的 member，最坏情况是整个全局行数。</p>
+<li><b><code>invocation_id = ++layered_combine_epoch</code></b>：combine 也有自己的 epoch，理由同 dispatch（区分复用窗口的新旧批）。</li>
+<p>  注意 combine 不读 plan 里的 epoch，而是用它自己的 <code>invocationId</code> 属性——因为 combine 的 flag 写在 combine 自己的窗口区（08.3）。</p>
+<li><b><code>window_capacity = layered_window_bytes</code></b>：A3 上这个值是 0（没走 <code>Create</code>），combine tiling 里 <code>windowCapacity&lt;=0</code> 就用</li>
+<p>  <code>GetMaxWindowSize()</code> 兜底（见 12 章 combine tiling）。这是 A3 的又一处"接口统一、分支兜底"。</p>
+<hr>
+<h2 id="11.3">11.3 <code>layered_config.hpp</code>：host 与 device 的 ABI 镜像</h2>
+<h3>11.3.1 <code>layered_topology</code>（L94-109）</h3>
+<pre><code>
+parsed = strtol(getenv("DEEPEP_LAYERED_RANKS_PER_SERVER"));
+assert(parsed &gt; 0 &amp;&amp; parsed &lt;= INT32_MAX);          // 必须是正 int32
+assert(world_size &gt; 0 &amp;&amp; world_size % parsed == 0);// 必须整除
+assert(world_size / parsed &lt;= 32);                  // server 数 ≤ 32
+assert(rank in [0, world));
+return {ranks_per_server, world_size/ranks_per_server, rank % ranks_per_server};
+</code></pre>
+<p>四条断言逐一防：</p>
+<li><code>parsed&gt;0 &amp;&amp; ≤INT32_MAX</code>：防 0、负数、溢出。</li>
+<li><code>world % rps == 0</code>：<b>必须整除</b>，否则最后一个 server 不完整，分层拓扑无意义。</li>
+<li><code>server_num ≤ 32</code>：与 device 端 <code>MAX_SERVERS=32</code>（notify tiling）一致；超过则 device 数组越界。</li>
+<li><code>rank∈[0,world)</code>：防非法 rank。</li>
+<p><b>这就是"为什么 2×16 可行、3×11 不行、64 卡一机不行"的宿主侧原因</b>：16 整除 32、server_num=2≤32。</p>
+<h3>11.3.2 <code>layered_plan_layout</code>（L64-92）——与 device <code>MakePlanLayout</code> 逐项对应</h3>
+<pre><code>
+local_experts = experts / world;            // 每 rank 专家数
+experts_per_server = experts / servers;     // 每 server 专家数
+packet_count          = 32;                              // header
+dispatch_member_count = packet_count + servers;
+packet_slot           = dispatch_member_count + servers;
+expert_count          = packet_slot + max_bs*servers;
+local_expert_offset   = expert_count + servers*experts_per_server;
+local_expert_count    = local_expert_offset + local_experts;
+packet_desc           = local_expert_count + local_experts;
+member_desc           = packet_desc + servers*slots*4;
+source_return_base    = member_desc + servers*slots*topk*3;
+... outbound/ingress 段 ...
+reverse_packet = reverse_return_base + servers;
+reverse_member = reverse_packet + world*max_bs*2;
+total = reverse_member + world*max_bs*topk*4;
+</code></pre>
+<p><b>必须与 cam_moe_layered_plan.h 的 <code>MakePlanLayout</code> 一字不差</b>（09.5）。这是 ABI 的"两份定义"：</p>
+<p>host 用这份算 tensor 大小，device 用那份算偏移。任何一边改了加法顺序而另一边没改，就会错位。</p>
+<p>注释 L11-12 原话："These values are counts of int32 elements, not bytes. Keep them in sync with cam_moe_layered_plan.h."。</p>
+<hr>
+<h2 id="11.4">11.4 第 3 层：aclnn 三个入口</h2>
+<p>三个 aclnn 文件结构几乎相同，核心只有两件事：</p>
+<h3>11.4.1 设置 HCCL server type = MTE（A3）或等价（A5）</h3>
+<pre><code>
+// aclnn_notify_dispatch_normal_layered.cpp
+#if __DAV_C310__  (A5)
+    HcclServerType serverType = HcclServerType::HCCL_SERVER_TYPE_AICPU;
+#else            (A3)
+    HcclServerType serverType = HcclServerType::HCCL_SERVER_TYPE_MTE;
+#endif
+NnopbaseSetHcclServerType(opExecutor, serverType);
+</code></pre>
+<li><b>A3 必须 MTE</b>：A3 的 AIV engine context 通过 MTE server 类型建立；</li>
+<p>  若用 AICPU，HCCL 会尝试走 AICPU 引擎（A3 没有 COMM_ENGINE_AIV 对应实现），导致 <code>aiRMAInfo</code> 不发布。</p>
+<li><b>A5 用 AICPU</b>：A5 的 hcomm channel 需要 AICPU 引擎上下文。</li>
+<li><code>NnopbaseSetHcclServerType</code> 是 <b>weak symbol</b>（见下），若 CANN 版本未导出该符号，调用被跳过而非链接失败——</li>
+<p>  这是 G10 host 兼容性的一部分。</p>
+<h3>11.4.2 weak symbol 的优雅降级</h3>
+<pre><code>
+extern "C" void NnopbaseSetHcclServerType(...) __attribute__((weak));
+if (NnopbaseSetHcclServerType != nullptr) {
+    NnopbaseSetHcclServerType(opExecutor, serverType);
+}
+</code></pre>
+<p><b>为什么 weak？</b> aclnn 二进制要与多个 CANN 小版本共存。某些旧 CANN 没有这个 API。</p>
+<p>若强链接，加载即失败；用 weak + null 检查，则在旧 CANN 上"不设 server type"继续跑（可能退化但能加载）。</p>
+<p>注释里明确这是为兼容性留的口子，不是"忘了判空"。</p>
+<h3>11.4.3 <code>OP_TYPE</code> 与 <code>AddInput/AddOutput</code></h3>
+<p>每个 aclnn 用 <code>CreateOpExecutor("...")</code> 声明算子名（notify/dispatch/combine），</p>
+<p>把 tensor 与标量按 op_host 注册的 schema 顺序 <code>AddInput</code>/<code>AddOutput</code>。</p>
+<p><b>顺序必须与 op_host cpp 的 <code>std::tuple&lt;Tensor,...&gt;</code> 输入输出列表严格一致</b>，否则 aclnnop 按索引取错参数。</p>
+<p>这是 aclnn 层唯一的"易错点"：加一个输入却不改 aclnn 的 AddInput，就会整体错位。</p>
+<hr>
+<h2 id="11.5">11.5 完整调用顺序（一次 dispatch+combine）</h2>
+<pre><code>
+Python strategy.dispatch()
+  └─ runtime.internode_dispatch(x, topk_idx, topk_weights, ...)
+      └─ Buffer::internode_dispatch (deep_ep.cpp)
+          ├─ layered_plan_layout(...)              // 算 plan 大小
+          ├─ EXEC aclnnNotifyDispatchNormalLayered // 1) 规划：写 plan、算 expert_total
+          ├─ expert_total.to(kCPU)                 // 同步回读行数
+          ├─ 分配 recv_x / recv_topk_idx / weights
+          └─ EXEC aclnnCamMoeDispatchNormalLayered // 2) 搬数据：token 从源→owner
+Python strategy.combine()
+  └─ runtime.internode_combine(x, topk_idx, ..., send_head=plan, ...)
+      └─ Buffer::internode_combine
+          ├─ 校验 plan_header（magic/version/topology/shape）
+          └─ EXEC aclnnCamMoeCombineNormalLayered  // 3) 回程：owner 结果→源
+</code></pre>
+<p>每个 aclnn → op_host 的 cpp → tiling → 三个 kernel 的展开见 12/13/14/15 章。</p>
+<hr>
+<h2 id="11.6">11.6 严谨性备注</h2>
+<li>已证实（源码）：Python 门禁三条；max_bs=round*per_round_tokens；slots=max_bs；epoch 自增；A3 占位 tensor；</li>
+<p>  combine 的 ABI 校验链；layered_topology 四条断言；server_num≤32；aclnn MTE/AICPU 分支。</p>
+<li>推断：<code>NnopbaseSetHcclServerType</code> 为 weak 的具体兼容动机（代码有 weak 声明与判空，注释未逐版本列举）；</li>
+<p>  <code>to(kCPU)</code> 是性能瓶颈的主因之一（有 [ln] 计时支持，见 07 文档）。</p>
+<li>待验证：不同 CANN 版本是否导出该 weak symbol（影响 A3 是否真的设上 MTE），需在实际环境 nm 检查。</li>
+
+</main>
+</div>
+</body>
+</html>

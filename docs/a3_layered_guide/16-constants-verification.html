@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>16 · 常量总表 · requiredBytes 完整推导 · 测试验收判据 · 运行脚本</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+h4{font-size:14px;margin:16px 0 6px;color:#b9c6da}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+pre code{background:transparent;padding:0}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+b{color:#e6ebf5}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <a href="06-compare.html">06 · 实现对照</a>
+  <a href="07-call-trace.html">07 · 调用顺序与打点</a>
+  <a href="08-window-model.html">08 · 窗口模型</a>
+  <a href="09-plan-abi.html">09 · plan ABI</a>
+  <a href="10-comm-transport.html">10 · 通信适配层</a>
+  <a href="11-entry-chain.html">11 · 入口链</a>
+  <a href="12-tiling-host.html">12 · tiling/host</a>
+  <a href="13-notify-kernel.html">13 · notify kernel</a>
+  <a href="14-dispatch-kernel.html">14 · dispatch kernel</a>
+  <a href="15-combine-kernel.html">15 · combine kernel</a>
+  <a href="16-constants-verification.html">16 · 常量与验收（本页）</a>
+  <h3>本页跳转</h3>
+  <a href="#16.0">16.0 一句话总览</a>
+  <a href="#16.1">16.1 常量总表</a>
+  <a href="#16.2">16.2 requiredBytes 端到端完整推导（工作例）</a>
+  <a href="#16.3">16.3 测试 test_internode_a3.py：数据、验收判据、流程</a>
+  <a href="#16.4">16.4 运行脚本</a>
+  <a href="#16.5">16.5 一页纸速查（工作例全部派生值）</a>
+  <a href="#16.6">16.6 已证实 / 推断 / 遗留</a>
+  <a href="#s1">全书收尾</a>
+</nav>
+<main>
+<h1>16 · 常量总表 · requiredBytes 完整推导 · 测试验收判据 · 运行脚本</h1>
+<div class="note">本章对象：把 08-15 章散落的全部常量汇总并逐项给出推导与出处；给出窗口 <code>requiredBytes</code> 的端到端完整推导；讲解测试 <code>tests\python\deepep\test_internode_a3.py</code> 的验收判据与三个运行脚本（<code>tests\python\deepep\run_test_internode_a3.sh</code>、<code>scripts\run_a3_layered.sh</code>、<code>scripts\rebuild_deepep.sh</code>）。<br>前置阅读：第 08-15 章。本章不做新机制讲解，只做<b>收口</b>：所有数字在这里对得上，才算全书闭环。<br>全书工作例（08-15 章一致使用）：<code>bs=64, maxBs=64, slots=64, rounds=1, k=8, h=7168, bf16(elementBytes=2), serverNum=2, ranksPerServer(rps)=16, worldSize=32, moeExpertNum=256, localExperts=8, aivNum=48</code>。</div>
+<hr>
+<h2 id="16.0">16.0 一句话总览</h2>
+<p>本章回答三个问题：<b>(1) 每个常量的值是多少、从哪来、为什么要这个值；(2) 窗口为什么恰好是 2,002,779,776 字节；(3) 怎么编译、怎么跑、跑完凭什么判定"对"。</b></p>
+<hr>
+<h2 id="16.1">16.1 常量总表</h2>
+<h3>16.1.1 拓扑与数据形状（来源：12 章 tiling attr / 测试 argparse）</h3>
+<table>
+<tr><th>常量</th><th>值</th><th>推导/来源</th></tr>
+<tr><td><code>serverNum</code></td><td>2</td><td>A3 双节点；测试断言 <code>WORLD_SIZE == A3_NUM_NODES = 2</code>（test L762-765）</td></tr>
+<tr><td><code>ranksPerServer</code></td><td>16</td><td>env <code>DEEPEP_LAYERED_RANKS_PER_SERVER=16</code>（启动脚本 L50）；每节点 NPU 数</td></tr>
+<tr><td><code>worldSize</code></td><td>32</td><td>serverNum × rps</td></tr>
+<tr><td><code>moeExpertNum</code></td><td>256</td><td>argparse <code>--num-experts</code> 默认 256（test L700-702）</td></tr>
+<tr><td><code>localExperts</code></td><td>8</td><td>256 / 32（每 rank 专家数）</td></tr>
+<tr><td><code>h</code></td><td>7168</td><td><code>--hidden</code> 默认 7168（test L694-696）</td></tr>
+<tr><td><code>k</code></td><td>8</td><td><code>--num-topk</code> 默认 8（test L697-699）</td></tr>
+<tr><td><code>elementBytes</code></td><td>2</td><td>dtype bf16（<code>--bf16</code> 默认开启路径；fp16 同为 2B）</td></tr>
+<tr><td><code>num_tokens</code>（每 rank bs）</td><td>4096（test 默认）/ 1024（run_a3_layered 默认）</td><td><code>--num-tokens</code>（test L691-693）；<code>test_main</code> 里 <code>base_num_tokens</code> 直接作每 rank token 数（test L112/144，已证实<b>不按 rank 数平分</b>）；<code>MAX_BATCH_SIZE=4096</code> 断言上限</td></tr>
+<tr><td>工作例 <code>bs=maxBs=slots</code></td><td>64</td><td>全书采用的"最小满载单轮"配置：等价于 <code>--num-tokens 64</code>（每 rank 64 token 恰好装满 maxBs 容量），所有派生值按此代入</td></tr>
+<tr><td><code>aivNum</code></td><td>48</td><td>A3 每核 AIV 数（12 章 tiling 的 blockDim 计算）</td></tr>
+</table>
+<h3>16.1.2 布局派生量（来源：plan.h，08/09 章）</h3>
+<table>
+<tr><th>常量</th><th>值</th><th>推导</th></tr>
+<tr><td><code>recordStride</code></td><td>14400</td><td>DispatchRecordStride(7168, 2) = AlignUp32(32 + 7168×2) = 14368 → 14400 含对齐（08 章推导）</td></tr>
+<tr><td><code>partialStride</code>（base 窗口）</td><td>28704</td><td>PartialRecordStride(7168, 2) = AlignUp32(32 + 7168×4)；<b>含 32B PartialRecordHeader</b>（已证实，plan.h）</td></tr>
+<tr><td><code>partialStride</code>（combine 布局）</td><td>28672</td><td>AlignUp64(7168×4)，<b>无头裸 fp32</b>（15 章，plan.h L650-652）</td></tr>
+<tr><td><code>dispatchChunkPackets</code></td><td>9</td><td>DISPATCH_CHUNK_TARGET_BYTES(131072) / recordStride(14400) = 9</td></tr>
+<tr><td><code>combine chunkPackets</code></td><td>4</td><td>max(1, min(maxBs, PARTIAL_CHUNK_BYTES(131072) / 28672)) = 4</td></tr>
+<tr><td><code>dispatchMaxChunks</code></td><td>8</td><td>DispatchMaxChunks(64, 14400) = 1 + (64-1)/9</td></tr>
+<tr><td><code>dispatchBatchStride</code></td><td>928544</td><td>AlignUp64(memberMetaOffset + slots·k·12)（08/12 章）</td></tr>
+<tr><td><code>dispatchPayloadCapacity</code></td><td>3714176</td><td>2 × serverNum × batchStride（plan.h L618：2×2×928544）</td></tr>
+<tr><td><code>fanoutStride</code></td><td>6944</td><td>AlignUp64(sizeof(DispatchBatchMeta) + slots×8 + maxMembers×12) 去掉 record 段（plan.h L619-621）</td></tr>
+<tr><td><code>ownerStageStride</code></td><td>14336</td><td>AlignUp64(h×elementBytes)（15 章）</td></tr>
+<tr><td><code>expertBaseStride</code></td><td>64</td><td>AlignUp64((8+1)×4)（15 章）</td></tr>
+<tr><td><code>stateLaneStride</code></td><td>280</td><td>16 + rps² + dispatchMaxChunks = 16 + 256 + 8（plan.h L634，已证实）</td></tr>
+</table>
+<h3>16.1.3 flag / phase（来源：plan.h <code>enum class Phase</code>）</h3>
+<table>
+<tr><th>phase</th><th>值</th><th>用途（出处章节）</th></tr>
+<tr><td>CONTROL_COUNT_READY</td><td>1</td><td>notify 计数消息（13 章）</td></tr>
+<tr><td>CONTROL_BASE_READY</td><td>2</td><td>notify BaseAck 回程（13 章）</td></tr>
+<tr><td>DISPATCH_DATA_READY</td><td>4</td><td>dispatch 整批就绪（14 章）</td></tr>
+<tr><td>DISPATCH_CHUNK_READY</td><td>21</td><td>dispatch chunk 推进（14 章）</td></tr>
+<tr><td>DISPATCH_FANOUT_READY</td><td>9</td><td>dispatch 扇出完成（14 章）</td></tr>
+<tr><td>DISPATCH_METADATA_READY</td><td>11</td><td>owner 元数据就绪（14 章）</td></tr>
+<tr><td>DISPATCH_PROXY_REUSABLE</td><td>12</td><td>proxy 元数据可复用（14 章）</td></tr>
+<tr><td>DISPATCH_REUSABLE</td><td>22</td><td>源端缓冲释放（14 章）</td></tr>
+<tr><td>DISPATCH_REVERSE_DONE</td><td>23</td><td>反向索引持久化完成（14 章）</td></tr>
+<tr><td>DISPATCH_PIPELINE_ERROR</td><td>24</td><td>dispatch 错误兜底（14 章）</td></tr>
+<tr><td>COMBINE_OWNER_READY</td><td>16</td><td>全 server 备料完成（15 章）</td></tr>
+<tr><td>COMBINE_OWNER_CONSUMED</td><td>17</td><td>ownerStage 可复用（15 章）</td></tr>
+<tr><td>COMBINE_SOURCE_READY</td><td>18</td><td>某 server 的 partial 全部到达（15 章）</td></tr>
+<tr><td>COMBINE_SOURCE_CONSUMED</td><td>19</td><td>sourcePartial 已消费（15 章）</td></tr>
+<tr><td>COMBINE_GLOBAL_READY</td><td>20</td><td>全集群备料屏障（15 章）</td></tr>
+<tr><td>未用值</td><td>3/8/10/13-15</td><td>预留（ABI 演进空位，推断）</td></tr>
+</table>
+<p><code>ComposeFlag(epoch, phase) = (epoch &lt;&lt; 8) | phase</code>：phase 值全部 &lt; 256 才不会污染 epoch（plan.h，已证实）。</p>
+<h3>16.1.4 其他运行时常量</h3>
+<table>
+<tr><th>常量</th><th>值</th><th>来源/为什么</th></tr>
+<tr><td>PLAN_MAGIC</td><td>0x4C4D4F45 ("LMOE")</td><td>plan.h；识别 plan 归属</td></tr>
+<tr><td>PLAN_VERSION</td><td>26</td><td>plan.h；dispatch/combine 拒绝不支持版本</td></tr>
+<tr><td>INVALID_SLOT</td><td>-1</td><td>plan.h；packetSlot/ReverseMember 空槽哨兵</td></tr>
+<tr><td>ALIGN_BYTES</td><td>32</td><td>plan.h；DataCopyPad 32B 对齐</td></tr>
+<tr><td>CACHE_LINE_ISOLATION_BYTES</td><td>128</td><td>plan.h；独立发布记录按 DCCI 行隔离</td></tr>
+<tr><td>COMBINE_FLAG_STRIDE</td><td>64</td><td>plan.h；combine flag/进度槽 64B 隔离（15.2 注释）</td></tr>
+<tr><td>kMaxTopk</td><td>16</td><td>三个 kernel 各自的栈数组容量；协议假设 k ≤ 16</td></tr>
+<tr><td>kCrossPostTimeoutCycles</td><td>1&lt;&lt;32</td><td>dispatch/combine；SQ credit 等待上界，防 30~50s 挂死（14.2/15.2 注释）</td></tr>
+<tr><td>kCopyTileBytes(combine)</td><td>4096</td><td>combine 通用搬运 UB（15.2）</td></tr>
+<tr><td>kPeerCopyTileBytes(dispatch)</td><td>16384</td><td>dispatch 通用搬运 UB；一条 bf16 record payload 14336B 一趟装下（14.2）</td></tr>
+<tr><td>kMaxServers / MAX_SERVERS</td><td>32</td><td>plan.h / combine kernel；栈数组容量</td></tr>
+<tr><td>MAX_PREFIX_EXPERTS</td><td>1024</td><td>notify kernel；前缀表专家上限</td></tr>
+<tr><td>kDrainAivCount</td><td>16</td><td>notify kernel；旧打印位置的功能化保留（13.2）</td></tr>
+<tr><td>DISPATCH_CHUNK_TARGET_BYTES</td><td>128KB</td><td>plan.h；dispatch 单 chunk 目标字节</td></tr>
+<tr><td>PARTIAL_CHUNK_BYTES</td><td>128KB</td><td>combine tiling；combine 单 chunk 目标字节</td></tr>
+<tr><td>HCCL_BUFFSIZE</td><td>2048MB（test 默认）/ 1024MB（run_a3_layered 默认）</td><td>启动脚本；必须 ≥ requiredBytes</td></tr>
+<tr><td>num_qps_per_rank</td><td>1</td><td>test L307 <code>Buffer(..., num_qps_per_rank=1)</code></td></tr>
+<tr><td>Buffer 容量</td><td>int(2e9) ≈ 2GB</td><td>test L307 <code>deep_ep.Buffer(group, int(2e9), 0, ...)</code></td></tr>
+</table>
+<hr>
+<h2 id="16.2">16.2 requiredBytes 端到端完整推导（工作例）</h2>
+<p>按 plan.h L611-638 逐行代入（serverNum=2, rps=16, slots=64, rounds=1, recordStride=14400, partialStride=28704, maxChunks=8, topk=8）：</p>
+<pre><code>
+dispatchPacketMetaOffset   = AlignUp64(sizeof(DispatchBatchMeta))        （08 章）
+dispatchTokenRecordOffset  = AlignUp64(pmOffset + 64×sizeof(DispatchPacketMeta))
+dispatchMemberMetaOffset   = AlignUp64(trOffset + 64×14400)
+maxMembers                 = 64×8 = 512
+dispatchBatchStride        = AlignUp64(mmOffset + 512×12)          = 928544
+dispatchPayloadCapacity    = 2×2×928544                            = 3714176
+dispatchPayloadOffset      = 114944                                 （08 章）
+dispatchFanoutOffset       = AlignUp64(114944 + 3714176)           = 3829120
+dispatchFanoutBytes        = 2×16×6944                             = 222208
+dispatchPipelineFlagOffset = AlignUp64(3829120 + 222208)           = 4051328
+dispatchPipelineFlagBytes  = 2×16×(8+2)×8                          = 2560
+partialOffset              = AlignUp64(4051328 + 2560)             = 4053888
+localPartialBytes          = 16×16×2×2×64×28704                    = 1881145344
+returnPartialOffset        = AlignUp64(4053888 + 1881145344)       = 1885199232
+returnPartialBytes         = 16×2×2×64×28704                       = 117571584
+stateOffset                = AlignUp64(1885199232 + 117571584)     = 2002770816
+stateLaneStride            = 16 + 256 + 8                          = 280
+requiredBytes              = AlignUp64(2002770816 + 2×2×1×280×8)   = 2002779776
+</code></pre>
+<ul>
+<li><b>主导项是 <code>localPartialBytes</code>（1.88GB，占 94%）</b>：它是 dispatch 扇出后 owner 消费前的本地 partial 暂存容量，按 <code>rps²·serverNum²·slots</code> 放大——这就是"窗口需求约 1~2GB"（run_test_internode_a3.sh 注释）的来源，也是 slots 缩小（run_a3_layered.sh 用 ROUND×PER_ROUND_TOKENS 覆盖）能直接把窗口压到 1024MB 内的原因（推断：slots 减半则该项减半）。</li>
+<li><b>验证</b>：requiredBytes = 2,002,779,776B ÷ 2²⁰ ≈ <b>1910MB &lt; HCCL_BUFFSIZE 默认 2048MB</b>，余量约 138MB；test 的 <code>Buffer(int(2e9))</code>（2,000,000,000B）略小于 requiredBytes（推断：HCCL 窗口分配按 HCCL_BUFFSIZE 而非 Buffer 的 num_nvl_bytes 精确对应，02 章 baseline-gap 已讨论）。</li>
+<li>combine 的 <code>CombineWindowLayout.requiredBytes</code>（OC=1024 例）= 26,077,824B ≈ 24.9MB，叠在 dispatch partial 区之上（15 章），不新增窗口需求。</li>
+<hr>
+<h2 id="16.3">16.3 测试 test_internode_a3.py：数据、验收判据、流程</h2>
+<h3>16.3.1 拓扑与初始化</h3>
+<li><code>init_dist</code>（utils.py）：HCCL backend，<code>rank = node_rank×16 + local_rank</code>，<code>world = num_nodes×16</code>，每 rank <code>torch.npu.set_device(local_rank)</code>。</li>
+<li>入口断言：<code>WORLD_SIZE(env) == A3_NUM_NODES = 2</code>（test L762-765）；<code>num_local_ranks=16</code>；<code>is_layered = buffer.runtime.get_num_rdma_ranks() &gt; 1</code>（test L118-119）——<b>只有分层模式（DEEPEP_LAYERED_RANKS_PER_SERVER 注入后）才走本套 kernel</b>，否则回退全互联（<code>A3_FULLMESH_DISPATCH_KERNELS</code>）。</li>
+<li><code>Buffer(group, int(2e9), 0, low_latency_mode=False, num_qps_per_rank=1)</code>（test L307）：normal 模式、2GB 通信域、单 QP。</li>
+<h3>16.3.2 数据生成（每 rank 独立）</h3>
+<li><code>x = ones × rank</code>（常量模式）与 <code>x_pure_rand = randn</code>（随机模式）双份；<code>topk_weights</code> 同样双份（test L350 附近，08 章引用）。</li>
+<li><code>topk_idx = randn(...).topk(k)</code>：随机路由，<b>不是均衡路由</b>——所以 15 章 OC=1024 只是期望量级，实际由路由决定（推断已标注）。</li>
+<li><code>--topk-drop-prob</code> / <code>--topk-drop-row</code>：把部分 topk 置 -1（掉帧测试）；<code>--active-ranks</code>：限制只有指定 rank 收 token。</li>
+<li><code>--enable-dynamic-tokens</code>：bs 在 ±10%（或 ±2）抖动（test L128-144），验证 capacity 边界。</li>
+<h3>16.3.3 验收判据（全部已证实）</h3>
+<ol>
+<li><b>layout 校验</b>：<code>get_dispatch_layout</code> 输出的 <code>num_tokens_per_rank</code> / <code>num_tokens_per_expert</code> / <code>is_token_in_rank</code> 与本地参考 <code>allclose</code>（test L110-350 段）——对应 notify 的计数数学。</li>
+<li><b>专家计数校验</b>：<code>recv_num_tokens_per_expert_list == local_expert_token_list</code>（本地按 topk_idx 统计）——对应 notify <code>localExpertCount</code>。</li>
+<li><b>combine 数值校验</b>（核心）：</li>
+<pre><code>
+desire_x = ref_x * Σ_k topk_weights      # 广播乘，掉帧 token 用 mask 排除
+diff = calc_diff(combined_x[mask].float(), desire_x[mask].float())
+assert diff &lt; get_diff_threshold("bf16")  # bf16 阈值 1e-5
+</code></pre>
+<p><code>calc_diff</code>（utils.py，已证实）：把 (x+1, y+1) 转 double，算 <code>1 - 2Σxy/(Σx²+Σy²)</code> 的类余弦距离；<code>get_diff_threshold("bf16") = 1e-5</code>。<b>这个判据印证了 combine 语义</b>：dispatch 把同一行 x 发给 k 个专家、combine 对每个 member 做 <code>w·x</code> 加权、跨 server 归约 ⇒ 输出 = x·Σw。掉帧 token（topk 全 -1）被 mask 掉，因为协议本来就不为它们搬运。</p>
+<li><b>diagnose 模式</b>（<code>--enable-diagnose</code>）：逐字节对比 recv_x 与参考布局（08-15 章各偏移的可观测验证）。</li>
+<h3>16.3.4 流程</h3>
+<p><code>__main__</code>：argparse（默认 16 进程/4096 tokens/7168 hidden/8 topk/256 experts）→ baremetal 分支跳过 K8s 主节点发现（env <code>DEEPEp_BAREMETAL=1</code>）→ 每节点一个日志 <code>logs/a3_internode_node{RANK}_*.log</code> → <code>torch.multiprocessing.spawn(test_loop, nprocs=16)</code>（test L766-768）。test_loop 内：init_dist → Buffer → test_main（校验）→ test_tuning（bench_kineto 带宽打点，跨 RDMA 按 <code>num_rdma_token_sent</code> 折算）。</p>
+<hr>
+<h2 id="16.4">16.4 运行脚本</h2>
+<h3>16.4.1 run_test_internode_a3.sh（两台裸机各跑一次）</h3>
+<table>
+<tr><th>段</th><th>行</th><th>作用</th></tr>
+<tr><td>RANK0_IP</td><td>L4-10</td><td>主节点 IP，必须外部注入</td></tr>
+<tr><td>HCCL_BUFFSIZE</td><td>L15-41</td><td>优先级：env HCCL_BUFFSIZE &gt; <code>--hccl-buffer</code> 参数 &gt; 默认 2048MB；<code>DEEPEP_HCCL_BUFFSIZE</code> 跟随；注释给出分层窗口需求公式与"4096/256/7168/8 时约 1~2GB"</td></tr>
+<tr><td>WORLD_SIZE</td><td>L33</td><td>=2（节点数）</td></tr>
+<tr><td>通信开关</td><td>L42-44</td><td><code>HCCL_INTRA_PCIE_ENABLE=0</code>（关 A2 的 PCIe 分层）、<code>HCCL_INTRA_ROCE_ENABLE=1</code>（跨节点 RoCE）、<code>DEEPEp_BAREMETAL=1</code></td></tr>
+<tr><td>分层开关</td><td>L48-52</td><td><code>DEEPEP_LAYERED_RANKS_PER_SERVER=16</code>、<code>DEEPEP_LAYERED_PROTOCAL=roce</code>；置 0 回退全互联</td></tr>
+<tr><td>长序列清理</td><td>L57-61</td><td>unset ROUND/PER_ROUND_TOKENS，防止残留触发 <code>num_tokens ≤ ROUND×PER_ROUND_TOKENS</code> 断言（KEEP_LONG_SEQ_ENV=1 可保留）</td></tr>
+<tr><td>RANK 判定</td><td>L63-74</td><td>外部 RANK 优先，否则按本机 IP 是否等于 RANK0_IP 判 0/1</td></tr>
+<tr><td>启动</td><td>L76</td><td><code>python test_internode_a3.py --num-processes 16</code></td></tr>
+</table>
+<h3>16.4.2 run_a3_layered.sh（小规格一键跑通）</h3>
+<ul>
+<li>默认 <code>NUM_TOKENS=1024</code>、<code>HCCL_BUFFSIZE=1024</code>（L32-33），并<b>显式覆盖</b> <code>DEEPEP_NORMAL_LONG_SEQ_ROUND=1</code>、<code>DEEPEP_NORMAL_LONG_SEQ_PER_ROUND_TOKENS=$NUM_TOKENS</code>（L37-39）——让分层窗口按实际 token 数构造而非默认 8192/轮，窗口需求与 slots(=ROUND×PER_ROUND_TOKENS) 成正比（L35-36 注释）。<code>KEEP_LONG_SEQ_ENV=1</code> 防止内层脚本 unset。</li>
+<li>未显式传 <code>--num-tokens</code> 时自动补上（L42-49），保证 <code>num_tokens ≤ ROUND×PER_ROUND_TOKENS</code>。</li>
+<li>CANN 日志落 <code>logs/cann</code>（<code>ASCEND_PROCESS_LOG_PATH</code>），kernel printf 需要 <code>ASCEND_GLOBAL_LOG_LEVEL ≤ 1</code>（L26-30）；终端只回显 <code>[ln]/[config]/ERROR</code> 等关键行（L64-65 的 grep 过滤），完整输出在 <code>logs/a3-&lt;时间&gt;-rank&lt;N&gt;.log</code>，退出后汇总 <code>[ln]</code> 打点到 <code>logs/last-trace.log</code>（L76-83）。</li>
+<li>两个节点各执行一次（先 RANK=1 后 RANK=0，L5-7 注释），<code>RANK0_IP</code> 默认 61.47.19.68（L20，集群内网地址，按需覆盖）。</li>
+<h3>16.4.3 rebuild_deepep.sh（改 kernel 后必做）</h3>
+<li><code>-c</code> 清 build/output/build_out 全量重编；<code>-d</code> DEBUG；<code>-s</code> 只编不装（L26-34）。</li>
+<li><b>关键坑（L44-47，已证实）</b>：AscendC 的 kernel 缓存不会因 .cpp 改动自动失效，脚本每次都会 <code>find ... -name kernel_meta -exec rm -rf</code>，否则改完 <code>op_kernel/*.cpp</code> 重编仍链接旧算子。</li>
+<li><code>build.sh -a deepep</code> 出 <code>output/deep_ep-*.whl</code>，<code>pip install --force-reinstall --no-deps</code>，并在 site-packages 根目录补 <code>deep_ep_cpp*.so</code> 软链接（L78-79），最后校验 import 与 .so 时间戳（L83-98）。</li>
+<li>双机部署：从节点同步仓库后执行同一脚本（L100）。</li>
+<hr>
+<h2 id="16.5">16.5 一页纸速查（工作例全部派生值）</h2>
+<pre><code>
+拓扑: serverNum=2 rps=16 world=32 experts=256 localExperts=8 h=7168 k=8 bf16 aiv=48
+容量: bs=64 maxBs=64 slots=64 rounds=1
+stride: record=14400 partial(base)=28704 partial(combine)=28672 batch=928544 fanout=6944
+        ownerStage=14336 expertBase=64 stateLane=280
+chunk:  dispatchPackets=9 maxChunks=8 combinePackets=4 combineChunks(64)=16
+窗口(dispatch): payloadOffset=114944 payloadCapacity=3714176 fanoutOffset=3829120
+        pipelineFlagOffset=4051328 partialOffset=4053888 localPartial=1881145344
+        returnPartialOffset=1885199232 returnPartial=117571584 stateOffset=2002770816
+        requiredBytes=2002779776 (≈1910MB)
+窗口(combine, OC=1024): ownerStageOffset=4053888 expertBaseOffset=18733952
+        proxyPartialOffset=18734976 sourcePartialOffset=22404992 ownerReadyOffset=26075008
+        requiredBytes=26077824 (≈24.9MB)
+plan:   magic=0x4C4D4F45 version=26 epoch=(tiling invocation_id)
+flag:   ComposeFlag=(epoch&lt;&lt;8)|phase; phase 集合见 16.1.3
+门槛:   HCCL_BUFFSIZE ≥ requiredBytes; calc_diff &lt; 1e-5 (bf16)
+</code></pre>
+<hr>
+<h2 id="16.6">16.6 已证实 / 推断 / 遗留</h2>
+<h3>已证实</h3>
+<ol>
+<li>16.2 全部中间量与 plan.h L611-638 逐项一致；stateOffset=2,002,770,816 与 requiredBytes=2,002,779,776 闭合并与 08/14 章交叉一致。</li>
+<li>测试验收三条判据（layout allclose、专家计数相等、combine diff &lt; 1e-5）与 calc_diff/阈值定义。</li>
+<li><code>num_tokens</code> 为每 rank token 数（不平分）；MAX_BATCH_SIZE=4096 上限断言。</li>
+<li>kernel_meta 缓存必须清理（rebuild_deepep.sh 注释）。</li>
+<h3>推断</h3>
+<li>HCCL_BUFFSIZE=2048MB 相对 1910MB 的余量（138MB）为排障余量，非协议要求。</li>
+<li>slots 缩放对 requiredBytes 的影响按 localPartialBytes 主导项线性外推。</li>
+<li><code>DEEPEP_LAYERED_PROTOCAL</code> 的拼写为源码原样（protocal），非笔误修正。</li>
+<h3>遗留</h3>
+<li><code>DEEPEP_NORMAL_LONG_SEQ_ROUND/PER_ROUND_TOKENS</code> 到 <code>slotsPerServer</code> 的精确换算系数在 layered_config 内，本书未逐行展开（只给出"slots 与 ROUND×PER_ROUND_TOKENS 成正比"的脚本注释级结论）。</li>
+<li><code>Buffer(int(2e9))</code> 与 requiredBytes(2,002,779,776) 的 277 万字节差：HCCL 窗口实际分配口径未在本仓库取证。</li>
+<li>test_tuning 的带宽打点（bench_kineto）仅作性能观测，不参与正确性验收。</li>
+<hr>
+<h2 id="s1">全书收尾</h2>
+<p>至此 08-16 章闭环：<b>窗口模型（08）→ plan ABI（09）→ 通信适配（10）→ 入口链（11）→ tiling（12）→ notify（13）→ dispatch（14）→ combine（15）→ 常量/验收/脚本（16）</b>。任何一行代码的地址、flag、计数都可以在 plan.h 的纯函数里独立重算验证——这是本协议"可推演"的根本保证。</p>
+
+</main>
+</div>
+</body>
+</html>

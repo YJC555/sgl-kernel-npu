@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>14 · Dispatch Kernel：cam_moe_dispatch_normal_layered.cpp 逐行讲解</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+h4{font-size:14px;margin:16px 0 6px;color:#b9c6da}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+pre code{background:transparent;padding:0}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+b{color:#e6ebf5}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <a href="06-compare.html">06 · 实现对照</a>
+  <a href="07-call-trace.html">07 · 调用顺序与打点</a>
+  <a href="08-window-model.html">08 · 窗口模型</a>
+  <a href="09-plan-abi.html">09 · plan ABI</a>
+  <a href="10-comm-transport.html">10 · 通信适配层</a>
+  <a href="11-entry-chain.html">11 · 入口链</a>
+  <a href="12-tiling-host.html">12 · tiling/host</a>
+  <a href="13-notify-kernel.html">13 · notify kernel</a>
+  <a href="14-dispatch-kernel.html">14 · dispatch kernel（本页）</a>
+  <a href="15-combine-kernel.html">15 · combine kernel</a>
+  <a href="16-constants-verification.html">16 · 常量与验收</a>
+  <h3>本页跳转</h3>
+  <a href="#14.0">14.0 一句话总览</a>
+  <a href="#14.1">14.1 文件骨架</a>
+  <a href="#14.2">14.2 常量逐条（L13-18）</a>
+  <a href="#14.3">14.3 Init（L20-52）：把 GM 指针、layout、epoch 全部就位</a>
+  <a href="#14.4">14.4 工具函数族（L67-199）</a>
+  <a href="#14.5">14.5 打包（L201-307）</a>
+  <a href="#14.6">14.6 Scratch 与角色分工（L309-350）</a>
+  <a href="#14.7">14.7 flag 原语（L352-403）</a>
+  <a href="#14.8">14.8 发送原语（L405-479）</a>
+  <a href="#14.9">14.9 发送状态机 TrySendServer（L481-531）</a>
+  <a href="#14.10">14.10 接收状态机 TryReceiveSource（L557-651）</a>
+  <a href="#14.11">14.11 消费状态机 TryConsumeOwner（L653-738）</a>
+  <a href="#14.12">14.12 RunPipeline 主循环（L740-778）</a>
+  <a href="#14.13">14.13 扇出元数据族（L805-890）</a>
+  <a href="#14.14">14.14 PersistReverseBatch（L892-935）——combine 的回程单</a>
+  <a href="#14.15">14.15 消费族（L937-1075）</a>
+  <a href="#14.16">14.16 入口函数（L1100-1139）</a>
+  <a href="#14.17">14.17 满载工作例（bs=64, maxBs=64, k=8, h=7168, bf16 eb=2, serverNum=2, rps=16, worldSize=32, rounds=1, slots=64, aivNum=48）</a>
+  <a href="#14.18">14.18 已证实 / 推断 / 遗留</a>
+  <a href="#s1">下一章预告</a>
+</nav>
+<main>
+<h1>14 · Dispatch Kernel：cam_moe_dispatch_normal_layered.cpp 逐行讲解</h1>
+<div class="note">本章对象：dispatch 算子的 device 侧（AIV kernel）完整实现，1141 行。<br>对应源码（仓库根 <code>d:\trae_codes\1204\sgl-kernel-npu\</code>）：<br>- <code>csrc\deepep\ops\op_kernel\cam_moe_dispatch_normal_layered.cpp</code>（下称 dispatch kernel）<br>- 公共通信适配：<code>csrc\deepep\ops\op_kernel\cam_moe_layered_comm.h</code>（comm.h，见第 10 章）<br>- 公共布局/plan 数学：<code>csrc\deepep\ops\common\include\cam_moe_layered_plan.h</code>（plan.h，见第 08/09 章）<br>前置阅读：第 08 章（窗口模型）、第 09 章（plan ABI）、第 12 章（tiling，<code>info_</code> 各字段来源）、第 13 章（notify kernel——plan 里的路由表、行基、ingress 偏移都是 notify 算好并回填的）。<br>本章回答一个问题：<b>notify 把路线刻进 plan 之后，dispatch kernel 如何把每个 token 的 hidden 向量按路线搬到目标 server、再按 owner 分发给本 rank 的本地专家，并把反向索引持久化给 combine 用——每一行在做什么、为什么、数据从哪来到哪去。</b></div>
+<hr>
+<h2 id="14.0">14.0 一句话总览</h2>
+<p>dispatch kernel 做四件事，对应 <code>Process()</code> 的四段流水（段间各一次 <code>SyncAll&lt;true&gt;()</code>）：</p>
+<ol>
+<li><b>打包</b>：<code>BuildBatchMeta</code> + <code>BuildRecordsParallel</code> 把本 rank 的 <code>x_</code>/<code>topk_</code>/<code>weights_</code> 按 plan 里的路由表，组装成 per-target-server 的紧凑 batch（头 + PacketMeta + TokenRecord + MemberMeta），放在自己 WindowOut 的 outbound 前缀里；</li>
+<li><b>发送</b>：每个"发送核"把 batch 经 RDMA（同 server 则本地拷贝）写到<b>对端同号 rank</b> WindowIn 的 ingress 槽位，并按 chunk 推进置 <code>DISPATCH_DATA_READY</code> / <code>DISPATCH_CHUNK_READY</code>；</li>
+<li><b>接收与扇出</b>：每个"接收核"等源 server 同号 twin 的批到达后，把元数据扇出到本 server 全部 16 个 owner 的窗口 fanout 槽位，并持久化反向索引（<code>PersistReverseBatch</code>）供 combine 回送；</li>
+<li><b>消费</b>：44 个 owner worker 核从<b>同节点 proxy rank</b> 的窗口读 payload，把属于本 rank 专家的行写进 <code>recv_</code>，把 topk 路由与权重写进 <code>recvTopk_</code>/<code>recvWeights_</code>；最后全员回 <code>DISPATCH_REUSABLE</code> 让源端释放缓冲。</li>
+<p>一句话：<b>notify 算好舱位图，dispatch 负责"装船—跨船—卸货—分货到各家—留回程单"的全过程。</b></p>
+<hr>
+<h2 id="14.1">14.1 文件骨架</h2>
+<table>
+<tr><th>行号</th><th>内容</th></tr>
+<tr><td>L1</td><td><code>#if DEEPEP_CANN_VERSION_NUM &gt;= DEEPEP_LAYERED_MIN_CANN_VERSION</code>：CANN 版本守卫，不达标则整文件编译为空</td></tr>
+<tr><td>L3-9</td><td>头文件：<code>kernel_operator.h</code>、本算子 tiling、comm.h、plan.h</td></tr>
+<tr><td>L13-18</td><td>匿名命名空间常量：<code>kPeerCopyTileBytes</code>、<code>kMaxTopk</code>、<code>kCrossPostTimeoutCycles</code>（14.2）</td></tr>
+<tr><td>L20-52</td><td><code>Init</code>：绑定 GM 指针、构造 layout、初始化 comm、算 epoch（14.3）</td></tr>
+<tr><td>L54-65</td><td><code>Process</code>：四段流水（14.0）</td></tr>
+<tr><td>L67-199</td><td>工具函数族：ActiveAivNum/PacketIndex/BatchOffset/IngressOffset/DispatchReadyAddress/CopyPeerBytes/CopyPeerFlag/StoreWords×2/LoadWord/LoadPeerBytes/CopyLocalBytes（14.4）</td></tr>
+<tr><td>L201-307</td><td>打包：<code>BuildBatchMeta</code>/<code>BuildRecordsParallel</code>/<code>BuildDispatchRecord</code>（14.5）</td></tr>
+<tr><td>L309-350</td><td>scratch 与角色：ScratchStride/Scratch/InitPipelineScratch/DedicatedRoles/OwnerWorkerCount/OwnerWorkerCore（14.6）</td></tr>
+<tr><td>L352-403</td><td>flag 原语：ProbeFlag/HasFlag/SourcePipelineAddress/OwnerPipelineAddress/SendFlagToRank（14.7）</td></tr>
+<tr><td>L405-479</td><td>发送原语：WriteBatchRange/PacketCount/ChunkCount/SendMetadata/SendChunk（14.8）</td></tr>
+<tr><td>L481-545</td><td>发送状态机 TrySendServer + DrainOutbound（14.9）</td></tr>
+<tr><td>L547-651</td><td>接收状态机 PublishOwnerPipelineFlag + TryReceiveSource（14.10）</td></tr>
+<tr><td>L653-738</td><td>消费状态机 TryConsumeOwner（14.11）</td></tr>
+<tr><td>L740-778</td><td>RunPipeline 主循环（14.12）</td></tr>
+<tr><td>L780-803</td><td>PublishDispatchReady（14.8.4）</td></tr>
+<tr><td>L805-890</td><td>扇出元数据族：DispatchMetadataAddress/WriteMetadataHeader/MetadataOwnerAddress/WriteMetadataHeaderToOwner/CopyPacketMetaRangeToOwner/CopyMemberMetaRangeToOwner/FanoutMetadataForOwnerGroup（14.13）</td></tr>
+<tr><td>L892-935</td><td>PersistReverseBatch 反向索引（14.14）</td></tr>
+<tr><td>L937-1075</td><td>消费族：ConsumeMetadataLaneSlice/ConsumeMetadataPacket/CollectLocalPacketMembers/LoadPacketTopkRoute/CopyPacketTopkRouteToRows/CopyPacketPayloadToRows（14.15）</td></tr>
+<tr><td>L1077-1097</td><td>成员变量</td></tr>
+<tr><td>L1100-1139</td><td>全局入口 <code>cam_moe_dispatch_normal_layered</code>（14.16）</td></tr>
+<tr><td>L1141</td><td><code>#endif</code></td></tr>
+</table>
+<hr>
+<h2 id="14.2">14.2 常量逐条（L13-18）</h2>
+<pre><code>
+constexpr uint32_t kPeerCopyTileBytes = 16U * 1024U;
+constexpr uint32_t kMaxTopk = 16U;
+constexpr uint64_t kCrossPostTimeoutCycles = 1ULL &lt;&lt; 32;
+</code></pre>
+<ul>
+<li><code>kPeerCopyTileBytes = 16384</code>：所有"GM→UB→GM"搬运的 UB 暂存块大小。<b>为什么 16KB</b>：<code>copyUb</code> 在入口只申请这么大（L1116-1117 <code>pipe.InitBuffer(copyUb, kPeerCopyTileBytes)</code>），而 UB 是全核共享的稀缺资源；hidden=7168、bf16 时一条 token 是 14336B，恰好能一次装下（14336 ≤ 16384），多数场景一趟就搬完一条 record 的 payload 段。超过 16KB 的批量（如 chunk 段）则按 16KB 分片循环。</li>
+<li><code>kMaxTopk = 16</code>：单个 packet 消费时，栈上数组 <code>compactRows[]</code>/<code>routeExperts[]</code>/<code>routeWeightBits[]</code> 的固定容量。<b>为什么 16</b>：它是"每 token 命中本 rank 的 member 数"的安全上限——一个 token 最多 k 个 topk，而 k ≤ 16 是本协议假设；<code>ConsumeMetadataPacket</code> 里还有 <code>memberCount &gt; info_.k</code> 的防御性检查（L964-966），注释说明：若元数据被破坏还继续解析，<code>compactRows</code> 会越界写，触发 vector core exception。<b>为什么是常量而非 <code>info_.k</code></b>：栈数组必须编译期定长。</li>
+<li><code>kCrossPostTimeoutCycles = 1&lt;&lt;32</code>（约 42.9 亿个 cycle）：跨节点 RDMA post 等 SQ credit 的上限。注释（L15-18 之上）写明原因：曾经无限等待，单个 QP 卡死会把整轮变成 30~50 秒的相互死等；加上界后失败即返，调用方 fail-fast。这个值传入 <code>PostRdmaSend</code>/<code>PostReadyFlag</code>/<code>Drain</code>。</li>
+<hr>
+<h2 id="14.3">14.3 Init（L20-52）：把 GM 指针、layout、epoch 全部就位</h2>
+<p>逐字段看（每个赋值都对应 tiling 或 plan 的一个来源）：</p>
+<pre><code>
+info_ = tiling;
+header_ = (__gm__ PlanHeader *)layeredPlan;
+plan_ = (__gm__ int32_t *)layeredPlan;
+</code></pre>
+<li><code>info_</code> 是 <code>CamMoeLayeredInfo</code>，全部字段由 host 侧 tiling 填（第 12 章）：<code>epRankId</code>、<code>epWorldSize</code>、<code>serverNum</code>、<code>ranksPerServer</code>、<code>rankInServer</code>、<code>moeExpertNum</code>、<code>k</code>、<code>h</code>、<code>CamMoeLayeredInfo</code>0、<code>CamMoeLayeredInfo</code>1、<code>CamMoeLayeredInfo</code>2、<code>CamMoeLayeredInfo</code>3、<code>CamMoeLayeredInfo</code>4、<code>CamMoeLayeredInfo</code>5 等。</li>
+<li><code>header_</code> 与 <code>plan_</code> 指向<b>同一块 GM</b>（layeredPlan tensor），只是一个按 <code>PlanHeader</code> 结构体读头 128B，一个按 int32 数组读各 section（偏移由 <code>MakePlanLayout</code> 给出）。<b>为什么两个指针</b>：头用结构体字段名可读性好，section 用数组索引可计算。</li>
+<pre><code>
+x_ = (__gm__ T *)x;
+weights_ = (__gm__ float *)topkWeights;
+topk_ = (__gm__ int32_t *)topkIdx;
+recv_ = (__gm__ T *)recvX;
+recvTopk_ = (__gm__ int32_t *)recvTopkIdx;
+recvWeights_ = (__gm__ float *)recvTopkWeights;
+doorbellUb_ = &amp;doorbellUb; headUb_ = &amp;headUb; copyUb_ = &amp;copyUb;
+scratch_ = (__gm__ uint32_t *)workspace;
+</code></pre>
+<li><code>x_</code> 是输入 hidden（[bs, h]，T=bf16/fp16）；<code>weights_</code>/<code>topk_</code> 是 [bs, k] 的路由权重与专家 id；<code>recv_</code>/<code>recvTopk_</code>/<code>recvWeights_</code> 是输出：compact 行布局的 recv_x、recv_topk_idx、recv_topk_weights。</li>
+<li><code>doorbellUb_</code>/<code>headUb_</code> 是 RDMA post 用的门铃与队列头暂存（<b>headUb 必须 32B 对齐</b>，见 14.16 的 507035 注释）。</li>
+<li><code>copyUb_</code> 是 16KB 通用搬运暂存。</li>
+<li><code>scratch_</code> 指向 workspace GM，是<b>每核 48 词的状态区</b>（14.6），不是 window——window 由 comm_ 管理。</li>
+<pre><code>
+sourceServer_ = info_.epRankId / info_.ranksPerServer;
+localExperts_ = info_.moeExpertNum / info_.epWorldSize;
+expertsPerServer_ = localExperts_ * info_.ranksPerServer;
+</code></pre>
+<li><code>sourceServer_</code>：本 rank 属于哪台 server（rankId / 16）。<b>命名容易误导</b>：它表示"我自己所在的 server"，在发送侧是 source、在接收侧是 target，全文件通用。</li>
+<li><code>localExperts_</code> = 256/32 = 8（满载例）；<code>expertsPerServer_</code> = 8*16 = 128。专家 id 归属判定：rank R 拥有 <code>[R*8, (R+1)*8)</code>；server S 拥有 <code>[S*128, (S+1)*128)</code>。</li>
+<pre><code>
+layout_ = MakeWindowLayout(...);  // 与 notify 完全相同的入参
+comm_.Init(info_.epRankId, roceContext, hcommUb, ...);
+localOut_ = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
+epoch_ = (uint64_t)header_-&gt;epochLo | ((uint64_t)header_-&gt;epochHi &lt;&lt; 32);
+</code></pre>
+<li><code>layout_</code> 用与 notify 相同的参数重算 <code>MakeWindowLayout</code>——<b>两边独立重算同一布局</b>，这是 ABI 一致性的关键：只要 plan.h 的函数不变，两个 kernel 对同一个 window 的每个偏移都得到相同值。所有字段数值见 14.17 工作例。</li>
+<li><code>WindowOut(epRankId)</code>：A3 上即 <code>rdmaContext_-&gt;ipcBuffer[rank]</code> 的本 rank 窗口基址（第 10 章）。<code>localOut_</code> 是本 kernel 所有"本地出站 staging"的基址。</li>
+<li><code>epoch_</code>：notify 在阶段 2 写进 plan 头的批次号。dispatch 只是<b>读</b>它——同一 epoch 贯穿 notify→dispatch→combine，flag 用 <code>(epoch&lt;&lt;8)|phase</code> 区分批次，防止上一轮残留 flag 被误认。</li>
+<h2 id="14.4">14.4 工具函数族（L67-199）</h2>
+<h3>14.4.1 ActiveAivNum（L67-70）</h3>
+<p><code>return info_.aivNum == 0 ? 1 : info_.aivNum;</code>——实际并发核数。满载 48。<b>为什么兜底 1</b>：host 异常给 0 时避免除零，退化为单核顺序执行（此时 DedicatedRoles=false，角色映射用取模，见 14.6）。</p>
+<h3>14.4.2 PacketIndex（L72-75）</h3>
+<p><code>server * slotsPerServer + slot</code>：把 (目标 server, round 内槽位) 映射到 plan 的 <code>[serverNum*slots]</code> packetDesc 行。<b>为什么是二维压平</b>：notify 阶段 3 按同一公式写入，两边必须一致。</p>
+<h3>14.4.3 BatchOffset（L77-88）——outbound 槽位地址</h3>
+<pre><code>
+const auto p = MakePlanLayout(bs, maxBs, k, moeExpertNum, epWorldSize, serverNum, ranksPerServer, 1U, maxBs);
+const uint32_t base = p.outboundBase + 2U * targetServer;
+const uint64_t compactOffset = (uint32_t)plan_[base] | ((uint64_t)(uint32_t)plan_[base+1] &lt;&lt; 32);
+return DispatchPayloadAddress(layout_, compactOffset);
+</code></pre>
+<li><b>为什么每次调用都重算 MakePlanLayout</b>：PlanLayout 是纯函数、无状态，编译器会把常量折叠；重算避免了把 PlanLayout 存成员（省 8 字节寄存器/缓存）。代价是每次几十条整数指令，相对 GM 搬运可忽略。</li>
+<li><code>outboundBase + 2*targetServer</code>：plan 里每个目标 server 存一对 int32（lo, hi）拼成 64 位字节偏移——<b>64 位是因为 window 可达 ~2GB，32 位不够</b>（requiredBytes ≈ 2,002,779,776 已超过 2^31，但单偏移仍 &lt; 2^32；用 64 位是为与未来更大容量兼容，且与 ingress 的表示法一致）。</li>
+<li>值是谁写的：notify 阶段 5 <code>PlanOutboundPayloads</code>（第 13 章），<code>= targetServer * dispatchBatchStride</code> 的紧凑前缀。</li>
+<li><code>DispatchPayloadAddress(layout_, x) = layout_.dispatchPayloadOffset + x</code>：把"payload 区内相对偏移"翻译成"window 内绝对字节偏移"。</li>
+<h3>14.4.4 IngressOffset（L90-99）——ingress 槽位偏移（动态分配！）</h3>
+<pre><code>
+const uint32_t base = (send ? p.sendIngressBase : p.recvIngressBase) + 2U * sourceServer;
+return (uint32_t)plan_[base] | ((uint64_t)(uint32_t)plan_[base+1] &lt;&lt; 32);
+</code></pre>
+<p><b>这是全章最容易误解的一处，务必逐字理解</b>：</p>
+<li>ingress 偏移<b>不是静态布局常量</b>，而是 notify 在阶段 11 <code>AssembleBaseAcksAtProxies</code> <b>按本轮实际 outbound 字节数动态分配</b>的：</li>
+<p>  <code>ingressBase(sourceServer) = outboundTotalBytes + Σ_{preceding source servers} AlignUp64(DispatchBatchPayloadBytes(packetCount, memberCount, recordStride))</code>。</p>
+<p>  即 payload 区 = <code>[outbound 紧凑前缀][按源 server 顺序紧凑排列的 ingress 槽位]</code>，互不重叠、不浪费。</p>
+<li>该值经 BaseAck 的 <code>BaseAckControlMeta.ingressOffsetLo/Hi</code> 回传给源 server 的同号 rank；源侧 notify 阶段 13 <code>ApplyAllReturnedRowBases</code> 把它存进 <code>sendIngressBase + 2*target</code>；目标侧 notify 把它存进本 rank plan 的 <code>recvIngressBase + 2*sourceServer</code>。</li>
+<li>于是 dispatch 发送侧读 <code>IngressOffset(dest, /*send=*/true)</code> 得到"我该写到对端哪个槽"；接收侧读 <code>IngressOffset(src, /*send=*/false)</code> 得到"我该从本窗口哪个槽读"。<b>同一数值经 BaseAck 握手，两端 plan 各存一份</b>——这是跨 server 搬运能无额外同步对接的根本原因。</li>
+<li><code>DispatchPayloadAddress(layout_, ingress)</code> 在两侧分别叠加各自窗口的同一 <code>dispatchPayloadOffset</code>，地址天然对齐。</li>
+<h3>14.4.5 DispatchReadyAddress（L101-104）</h3>
+<p><code>PhaseFlagOffset(layout_, serverNum, sourceServer, targetServer, DISPATCH_DATA_READY)</code>——某个 (sourceServer→targetServer) 对的"数据就绪"flag 在 window 里的偏移。公式展开（plan.h L547-553）：</p>
+<p><code>stateOffset + ((targetServer*serverNum + sourceServer)*stateLaneStride + phase)*8</code></p>
+<p><b>为什么 lane 用 (target, source) 顺序</b>：每条 lane 属于"target 接收 source"这一对方向；接收核按 <code>DispatchReadyAddress(sourceServer, sourceServer_)</code> 取"source→我"的 lane。<code>stateLaneStride=280</code> 词的推导见 14.17。</p>
+<h3>14.4.6 CopyPeerBytes / CopyLocalBytes（L106-124 / L188-199）</h3>
+<p>完全相同的双函数：GM→UB→GM，按 16KB 分片。两个名字区分语义（peer=可能指向 window 内他人区域，local=只在本窗口/普通 GM），实现一致：</p>
+<pre><code>
+DataCopyPad(*copyUb_, srcTensor, params, padParams);   // GM -&gt; UB (MTE2)
+SyncFunc&lt;HardEvent::MTE2_MTE3&gt;();                       // 等 MTE2 完成再发 MTE3
+DataCopyPad(dstTensor, *copyUb_, params);               // UB -&gt; GM (MTE3)
+SyncFunc&lt;HardEvent::MTE3_S&gt;();                          // 等 MTE3 完成再返回（标量可见）
+</code></pre>
+<li>注释明确：<b>GM→UB→GM 没有 vector 阶段，依赖是 MTE2→MTE3 而非 MTE2→V</b>。这是 Ascend 流水线事件模型最容易写错的地方，注释防退化。</li>
+<li><b>为什么 A3 上能用 LoadPeerBytes/DataCopyPad 读同节点他人窗口</b>：同 server 16 卡经 HCCS 全互联，peer window 映射到本核 GM 地址空间，MTE 可直接访问；跨 server 则<b>不允许</b>（无映射），必须 RDMA——这正是 14.11 里 <code>proxyRank = sourceServer_*rps + proxy</code>（同节点）而非 <code>sourceServer*rps+proxy</code>（远端节点）的生死差别，误用即 507035。</li>
+<h3>14.4.7 CopyPeerFlag（L126-135）——写单个 64 位 flag</h3>
+<p><code>doorbellUb_-&gt;SetValue(0, value)</code> 借 doorbell UB 当 8B staging（借用合法：此时门铃不在用），<code>DataCopyPad</code> 8B 到 GM。前后 <code>S_MTE3</code> / <code>MTE3_S</code> 保证标量写→MTE3→返回的顺序。</p>
+<h3>14.4.8 StoreWords（L137-162，两个重载）</h3>
+<p>把最多 count 个 uint32 经 copyUb 批量写到 GM（<code>uint32_t*</code> 与 <code>uint8_t*</code> 两个目标类型）。<b>为什么走 UB 而不是直接 scalar store</b>：AIV 标量写 GM 会绕过 DCCI 一致性粒度且性能差；UB 缓冲 + DataCopyPad 是推荐路径，且天然满足 32B 对齐（count*4 不足 32B 时 DataCopyPad 自动 pad）。</p>
+<h3>14.4.9 LoadWord / LoadPeerBytes（L164-186）</h3>
+<li><code>LoadWord</code>：从 GM 读 4B 到 UB 再 <code>GetValue(0)</code>，同步 <code>MTE2_S</code>。用于读 scratch 状态词。</li>
+<li><code>LoadPeerBytes</code>：GM→UB 任意字节，同步 <code>MTE2_S</code>，数据留在 copyUb 供后续 <code>GetValue</code> 或再 DataCopyPad 写出。<b>这是消费侧"读同节点 proxy 窗口"的唯一入口</b>。</li>
+<h2 id="14.5">14.5 打包（L201-307）</h2>
+<h3>14.5.1 BuildBatchMeta（L201-227）</h3>
+<p>按 <code>destinationServer = aiv; destinationServer += aivNum</code> 分核（serverNum=2 ⇒ 只有 AIV0/1 各写一条）。对每个目标 server，在其 outbound 槽位头部写 8 词：</p>
+<pre><code>
+const uint32_t headerWords[8] = {packets, members, sizeof(DispatchBatchMeta),
+                                 tokenOffset, memberOffset, 0U, 0U, 0U};
+</code></pre>
+<li><code>packets = plan_[packetCountOffset + destinationServer]</code>：notify 阶段 4 归约后的"本 rank→该 server 的 packet 数"。</li>
+<li><code>members = plan_[dispatchMemberCountOffset + destinationServer]</code>：同理的 member 总数。</li>
+<li><code>tokenOffset = AlignUp(32 + packets*12)</code>：PacketMeta 数组之后 32B 对齐，TokenRecord 起点。</li>
+<li><code>memberOffset = AlignUp(tokenOffset + packets*recordStride)</code>：MemberMeta 起点。</li>
+<li><b>word5=0、word6/7（ingressOffsetLo/Hi）=0</b>：网络 ingress 头里这两个词必须为零——plan.h L209 注释明确：Lo/Hi 词<b>只</b>在 owner-fanout 头里使用（14.13 的 WriteMetadataHeader 才填），网络头填了反而会让消费侧误以为收到的是 fanout 头。这是 ABI 的微妙约定。</li>
+<li>注意这里算 token/member 偏移用的是 <code>AlignUp</code>（32B），与 plan.h <code>DispatchBatchPayloadBytes</code> 用的 <code>AlignUp64</code> 在满载例中数值一致（800/922400/928544），因为 64B 是 32B 的倍数且各段边界本来就是 64 的倍数。<b>这是"恰好一致"而非"同一函数"，记录为已证实的一致数值、实现上两处独立</b>。</li>
+<h3>14.5.2 BuildRecordsParallel（L229-243）</h3>
+<p><code>packets = serverNum * slotsPerServer = 128</code>，按 aiv 平分 [begin, end)。<b>为什么是 128 而不是实际 packets 之和 128</b>：槽位包含空槽（memberCount≤0 的 packet 不发往该 server），<code>BuildDispatchRecord</code> 开头会跳过。满载时每 server 恰好 64/64 满。</p>
+<h3>14.5.3 BuildDispatchRecord（L245-307）——单个 packet 的完整装配</h3>
+<p>输入 (destinationServer, slot)：</p>
+<ol>
+<li>读 <code>packetDesc = plan 的 SourcePacketDesc</code>（{sourceToken, memberBegin, memberCount, dispatchOrdinal}）；<code>memberCount &lt;= 0</code> 直接 return（空槽）。</li>
+<li><code>ordinal = dispatchOrdinal</code>：notify 归约时分配的<b>该 server 批内紧凑序号</b>。packet/topic 一律按 ordinal 紧凑排列，接收侧才能用连续区间切 chunk。</li>
+<li>重算 packets/tokenRecordOffset/memberMetaOffset（与 BuildBatchMeta 同公式）——<b>每个核独立重算而非读回头</b>，因为头部此刻可能正被另一个核（AIV0/1）写着，读后写竞争；公式是纯函数，重算免费且安全。</li>
+<li>写 PacketMeta[ordinal] = {sourceToken, memberBegin, memberCount}（3 词，12B）。</li>
+<li><code>CopyLocalBytes(record, x_ + sourceToken*h, h*sizeof(T))</code>：把源 token 的 hidden 向量搬进 record 前 14336B。</li>
+<li>在 <code>record + DispatchTopkRouteOffset(h, sizeof(T))</code>（=AlignUp(14336)=14336）起写 k 条 <code>DispatchTopkRouteRecord{expertId, weightBits}</code>。<code>weight.value</code> 经 union 取 bits——<b>浮点按位搬运而非数值转换</b>，combine 端原样还原。</li>
+<li>写 MemberMeta：从 plan 的 memberDesc 区把该 packet 的每条 member（{expertId, expertRow, topkSlot}）原样复制到 batch 的 memberMetaOffset+memberBegin 起。<b>注意 expertRow 此时是最终行号</b>（notify 阶段 13 已用 BaseAck 回填），dispatch 不需要再算任何偏移——"发车前路线已全部定死"的又一体现。</li>
+<h2 id="14.6">14.6 Scratch 与角色分工（L309-350）</h2>
+<h3>14.6.1 ScratchStride/Scratch/InitPipelineScratch（L309-329）</h3>
+<pre><code>
+words = serverNum * (ranksPerServer + 2);   // 2*(16+2)=36
+return (words + 15) / 16 * 16;              // 48 词/核
+</code></pre>
+<p>每核 48 词 = 192B 的 GM scratch，布局（注释 L311）：</p>
+<table>
+<tr><th>词范围</th><th>内容</th></tr>
+<tr><td>[0, serverNum)</td><td>发送进度 state[server]：bit0-28=next、bit30=OUTBOUND_ACK、bit31=INBOUND_ACK（14.9）</td></tr>
+<tr><td>[serverNum, 2*serverNum)</td><td>接收进度 state[serverNum+sourceServer]：0/1..chunks+1（14.10）</td></tr>
+<tr><td>[2*serverNum, 36)</td><td>消费进度 index=<code>2*serverNum + src*rps + proxy</code>，取值 0/1..chunks/0xffffffff/0xfffffffe（14.11）</td></tr>
+<tr><td>[36, 48)</td><td>padding（16 词对齐补齐）</td></tr>
+</table>
+<p><code>InitPipelineScratch</code> 每次 16 词一批 StoreWords 清零。<b>为什么清零在 BuildRecords 之后、RunPipeline 之前</b>：状态必须全 0 起跑，而清零本身也是 GM 写，要赶在第二个 SyncAll 前完成，保证所有核看到干净状态。</p>
+<h3>14.6.2 DedicatedRoles（L331-335）</h3>
+<p><code>ActiveAivNum() &gt;= 2*serverNum + ranksPerServer</code> ⇒ 48 ≥ 20 成立。<b>含义</b>：核够多，发送核（0/1）、接收核（2/3）专职化，其余 44 核全给 owner worker。若不成立（核少），所有角色用取模映射到现有核，同一核身兼多职（正确性不变、吞吐下降）。</p>
+<h3>14.6.3 OwnerWorkerCount / OwnerWorkerCore（L337-350）</h3>
+<pre><code>
+ownerCores = aivNum - 2*serverNum;              // 48-4=44
+count(proxy) = (44 + 16 - 1 - proxy) / 16;      // = (59-proxy)/16
+core(proxy, worker) = 4 + proxy + worker*16;
+</code></pre>
+<ul>
+<li>proxy 0..11 → 3 人，proxy 12..15 → 2 人，合计 44。proxy 编号小的多分 1 人——<code>(59-proxy)/16</code> 在 proxy=11 时 = 48/16 = 3，proxy=12 时 = 47/16 = 2。</li>
+<li><code>OwnerWorkerCore</code> 把 44 个核按"proxy 为主键、worker 跨 rps 步进"铺开：worker w 的核号 = 4+proxy+16w，保证同一 proxy 的多个 worker 核号不撞，且随 proxy 连续铺满 4..47。</li>
+<li><b>为什么要多个 worker 伺候一个 proxy</b>：一个 proxy（同号 rank）可能带来整 server 64 条 token，消费是 LoadPeerBytes + 写 recv_ 的重活，3 核区间平分（14.11 的 myBegin/myEnd）把延迟摊到 1/3。</li>
+<h2 id="14.7">14.7 flag 原语（L352-403）</h2>
+<h3>14.7.1 ProbeFlag（L352-366）——为什么先 cacheReadInvalidate</h3>
+<pre><code>
+cacheReadInvalidate((__gm__ uint8_t*)flag, 8);   // 丢掉本核缓存行
+DataCopyPad(copyUb, source, 8B);                  // 从 GM 重读
+</code></pre>
+<p>注释原文：该词由<b>对端 RDMA 引擎</b>写入，绕过本核 cache；不 invalidate，轮询循环可能永远读到到达前的旧值。notify 的 Wait() 同款处理。这是 RDMA 直写 window 与 AIV cache 一致性模型的关键差异，<b>少这一句就是偶发死等</b>。</p>
+<h3>14.7.2 HasFlag（L368-371）</h3>
+<p><code>ProbeFlag(offset) == ComposeFlag(epoch_, phase)</code>：值精确等于 (epoch&lt;&lt;8)|phase。<b>为什么精确比较而非 ≥</b>：flag 单调不换相，但不同 epoch 会复用同一地址；epoch 匹配是"本轮"的判据。</p>
+<h3>14.7.3 两类 pipeline flag 地址（L373-382）</h3>
+<li><code>SourcePipelineAddress(src, dst, slot)</code> = <code>DispatchSourcePipelineFlagOffset</code>：state 区 lane (dst,src) 的词 <code>13 + rps*rps + slot</code>（plan.h L538-545）。slot ∈ [0, maxChunks+2)：0..maxChunks-1 是 chunk ready，maxChunks 是 reusable，maxChunks+1 是 reverse_done。</li>
+<li><code>OwnerPipelineAddress(src, proxy, slot)</code> = <code>DispatchOwnerPipelineFlagOffset</code>：<code>dispatchPipelineFlagOffset + ((src*rps+proxy)*(maxChunks+2)+slot)*8</code>。每个 (src, proxy) 对独立一条 (maxChunks+2) 词的 lane。</li>
+<li><b>为什么 source 用 state 区而 owner 用独立 fanout flag 区</b>：source pipeline 是跨 server 的（flag 经 RDMA 写到对端），state 区是所有跨 server phase flag 的集中地；owner pipeline 是本 server 内 AIV 间 DataCopy 通信，走 fanout 区避免与 RDMA flag 区混布（也便于 fanout 区整体隔离在 dispatchPipelineFlagOffset 之后）。</li>
+<h3>14.7.4 SendFlagToRank（L384-403）</h3>
+<pre><code>
+CopyPeerFlag(local, ComposeFlag(epoch_, phase));       // 先写本地副本
+#ifndef __DAV_C310__
+cacheWriteThrough(local, 8);                            // A3: flush 到 GM
+#endif
+remote = WindowIn(rank) + offset;
+if (rank == epRankId) CopyPeerFlag(remote, ...);        // 本 rank：本地拷贝
+else { PipeBarrier&lt;PIPE_ALL&gt;(); PostReadyFlag(local, remote, rank, ...); }
+</code></pre>
+<li><b>为什么先写本地再发远端</b>：A3 的 AiRMA ready-flag WQE 从 <b>GM</b> 取源字，不从 AIV cache；不 flush，NIC 读到上一轮值，对端 HasFlag 永不匹配（注释 L388-390 原文）。<code>cacheWriteThrough</code> 在 A3（<code>__DAV_C310__</code> 未定义）执行；A5 路径由 hcomm 处理，不需要。</li>
+<li><code>PipeBarrier&lt;PIPE_ALL&gt;</code> 在 post 前排空全部流水线，保证 flag 数据已对 GM 可见再敲门铃。</li>
+<li><b>同 rank 分支</b>：目标就是自己（本 server 自环），本地拷贝即可，跳过 RDMA。</li>
+<h2 id="14.8">14.8 发送原语（L405-479）</h2>
+<h3>14.8.1 WriteBatchRange（L405-418）</h3>
+<pre><code>
+if (bytes == 0) return true;
+if (rank == epRankId) { CopyPeerBytes(dst, src, bytes); return true; }
+const bool ok = comm_.PostRdmaSend(src, dst, rank, bytes, doorbell, head, timeout);
+return ok;
+</code></pre>
+<li>注释（L414-415）：<b>返回值曾经被查掉</b>，AiRMA 表为空/endpoint 为空的拒绝与成功入队无法区分；现在 ok 必须回传，调用链一路向上（虽然 TrySendServer 目前不据此改状态，但保留给上层日志与后续重试）。</li>
+<li>注意参数顺序 <code>PostRdmaSend(src, dst, ...)</code>：src 是本窗口 GM，dst 是对端 window 地址。</li>
+<h3>14.8.2 SendMetadata（L430-460）——头 + 元数据段先行</h3>
+<pre><code>
+rank = destinationServer*rps + rankInServer;      // 对端同号 twin
+bytes = DispatchBatchPayloadBytes(packets, members, recordStride);
+ingress = IngressOffset(destinationServer, /*send=*/true);
+cacheWriteThrough(batch, bytes);                  // A3 only
+remote = WindowIn(rank) + DispatchPayloadAddress(layout_, ingress);
+if (chunks &lt;= 1) WriteBatchRange(rank, remote, batch, bytes);
+else {
+    WriteBatchRange(rank, remote, batch, tokenOffset);                        // [头+packetMeta]
+    WriteBatchRange(rank, remote+memberOffset, batch+memberOffset, members*12); // [memberMeta]
+}
+PublishDispatchReady(destinationServer, rank);
+</code></pre>
+<li><b>为什么多 chunk 只写两段</b>：tokenRecord 段（最大 922400B）由 SendChunk 分块推进，元数据先到位让对端尽早开 fanout；单 chunk 时一次全写省一次 post。</li>
+<li>flush 注释（L441-444）：member 段是较早的本地写，WQE 从 GM 取数，不 flush 可能读到上一轮字节，而头（更早写的独立写）看起来却正常——<b>症状是"头对、member 错"</b>，极难排查，故注释立此存照。</li>
+<li>末尾 <code>PublishDispatchReady</code> 置 DISPATCH_DATA_READY（14.8.4）。</li>
+<h3>14.8.3 SendChunk（L462-479）</h3>
+<pre><code>
+begin = chunk*dispatchChunkPackets; end = min(packets, begin+dispatchChunkPackets);
+offset = tokenOffset + begin*recordStride;
+dst = WindowIn(rank) + DispatchPayloadAddress(layout_, ingress) + offset;
+WriteBatchRange(rank, dst, batch+offset, (end-begin)*recordStride);
+SendFlagToRank(rank, SourcePipelineAddress(sourceServer_, dest, chunk), DISPATCH_CHUNK_READY);
+</code></pre>
+<li>每 chunk 写一段连续 tokenRecord 区间；flag 写到<b>对端</b> state 区 lane (dst=destinationServer, src=sourceServer_) 的 chunk 词。<b>注意 lane 方向</b>：发送核写 <code>(sourceServer_, dest)</code> 于对端窗口，接收核在自己窗口读 <code>(dest=sourceServer_, src)</code>——同一对 (src,dst) 在两端窗口各有一份，方向语义一致。</li>
+<h3>14.8.4 PublishDispatchReady（L780-803）</h3>
+<p>与 SendFlagToRank 同构，但：本地 flag 在 <code>localOut_ + readyOffset</code>；若 destinationServer == sourceServer_（自环），直接 <code>CopyPeerFlag(remoteFlag)</code> 完事，否则 flush + PipeBarrier + <code>PostReadyFlag</code>。<b>DISPATCH_DATA_READY 是接收核状态机的起点触发</b>（14.10）。</p>
+<h2 id="14.9">14.9 发送状态机 TrySendServer（L481-531）</h2>
+<p>每个发送核（aiv=server）对<b>一个</b>目标 server 循环调用，state 词 bit 布局（注释 L483-487）：</p>
+<table>
+<tr><th>位</th><th>含义</th></tr>
+<tr><td>bit0-28</td><td>next：发送进度（0=未发元数据，1..chunks=已发到第 next-1 chunk，&gt;chunks 后不再发）</td></tr>
+<tr><td>bit30</td><td>OUTBOUND_ACK：对方已回 DISPATCH_REUSABLE（我的 outbound 可复用）</td></tr>
+<tr><td>bit31</td><td>INBOUND_ACK：我已向对端同号 rank 发 DISPATCH_REUSABLE（对方释放对我的 ingress）</td></tr>
+</table>
+<p>循环体三步：</p>
+<ol>
+<li><b>推进发送</b>（L493-504）：<code>next &lt;= chunks</code> 时，next==0 → SendMetadata，否则 SendChunk(next-1)；然后 <code>current = (current &amp; 0xc0000000) | (next+1)</code> 写回。<b>为什么保留高两位再 +1</b>：两位 ACK 可能已置，不能覆盖。</li>
+<li><b>INBOUND 收尾</b>（L505-522）：等<b>本地</b> <code>SourcePipelineAddress(server, sourceServer_, maxChunks+1) == DISPATCH_REVERSE_DONE</code>（本地接收核已把该 server 发来的元数据全部转发完，14.10），且本 server 全部 16 个 owner 的 <code>OwnerPipelineAddress(server, owner, maxChunks+1) == DISPATCH_REUSABLE</code>（14.11 的 worker0 发布）；都齐了，向对端同号 rank 发 <code>SourcePipelineAddress(server, sourceServer_, maxChunks) = DISPATCH_REUSABLE</code>，置 INBOUND_ACK。<b>含义</b>："你发给我的数据我全部消费完，你写在我窗口的 ingress 可以回收了"。</li>
+<li><b>OUTBOUND 收尾</b>（L523-528）：<code>next &gt; chunks</code>（我已发完）且对端窗口 lane <code>(sourceServer_, server)</code> 的 maxChunks 词 == DISPATCH_REUSABLE——<b>对方告诉我它消费完了我发给它的</b>，置 OUTBOUND_ACK。</li>
+<p>返回 <code>(OUTBOUND_ACK|INBOUND_ACK) 均置位</code>。两个 ACK 方向相反、缺一不可：一个释放我的 outbound，一个释放对方在我窗口的 ingress。</p>
+<h3>DrainOutbound（L533-545）</h3>
+<p>发送核对其目标 rank 调 <code>comm_.Drain(rank, kCrossPostTimeoutCycles)</code>：等所有已 post 的 WQE 真正完成（SQ 清空）。<b>为什么需要</b>：RunPipeline 结束只代表"flag 都置了"，RDMA 写可能还在飞；不 Drain 就进 SyncAll 后下一轮 notify 可能改写 window，把在飞的写覆盖。这是四段流水最后设 Drain + SyncAll 的原因。</p>
+<h2 id="14.10">14.10 接收状态机 TryReceiveSource（L557-651）</h2>
+<p>每个接收核（aiv=serverNum+sourceServer）对<b>一个</b>源 server，进度存 <code>state[serverNum+sourceServer]</code>：</p>
+<p><b>next == 0（等元数据）</b>：</p>
+<li><code>ProbeFlag(DispatchReadyAddress(sourceServer, sourceServer_))</code> 等 DISPATCH_DATA_READY（L564-568），不到即返回 false 下轮再来。</li>
+<li>读 control lane（<code>ControlLaneOffset(layout_, worldSize, sourceRank, sourceServer_)</code>，<code>sourceRank = sourceServer*rps + rankInServer</code>）的 <code>CountControlMeta.word0 = returnBase</code>，存 plan <code>reverseReturnBase + sourceServer</code>——<b>这是 combine 回送时源 rank 的 return 槽位基址</b>。</li>
+<li>读 control + 32B（<code>CountControlDataOffset()</code>）的 round0 packetCount：</li>
+<ul>
+<li><b>== 0</b>：源无货。reverseCount=0；给每个本地 owner <code>WriteMetadataHeader(空, IngressOffset(src,false))</code>；PublishOwnerPipelineFlag(METADATA_READY@slot0)；本地写 DISPATCH_REVERSE_DONE@maxChunks+1；state=1；<b>返回 true</b>（该源已彻底完事）。</li>
+<li><b>≠ 0</b>：读 batch 头 5 词（packetCount/memberCount/packetMetaOffset/tokenRecordOffset/memberMetaOffset），reverseCount=packetCount；对 16 个 owner 各 <code>FanoutMetadataForOwnerGroup(src, owner, batch, meta, 0, 1)</code>；PublishOwnerPipelineFlag(METADATA_READY)；state=1；返回 false（还有 chunk 要等）。</li>
+<p><b>1 ≤ next ≤ chunks（等逐 chunk）</b>：</p>
+<li>chunk = next-1；等 <code>SourcePipelineAddress(src, sourceServer_, chunk) == DISPATCH_CHUNK_READY</code>；</li>
+<li>重读 batch 头（发送端多 chunk 时分两段写，头先到）；<code>PublishOwnerPipelineFlag(src, chunk+1, DISPATCH_CHUNK_READY)</code> 通知本 server owner；</li>
+<li><code>PersistReverseBatch(src, batch, meta, begin=chunk*9, end=min(packets, begin+9))</code> 建反向索引（14.14）；next++ 写回。</li>
+<p><b>next &gt; chunks</b>：写本地 DISPATCH_REVERSE_DONE@maxChunks+1，返回 true。</p>
+<p><b>关键设计</b>：接收核<b>不搬 token 数据</b>，只做"元数据扇出 + 反向索引 + flag 中继"；token 由 owner worker 直接从 proxy 窗口拉（14.11/14.15）。这种"控制面集中、数据面分散"是 48 核分工的核心。</p>
+<h2 id="14.11">14.11 消费状态机 TryConsumeOwner（L653-738）</h2>
+<p>44 个 worker 核每人对 (source, proxy, worker) 三元组循环。index = <code>2*serverNum + src*rps + proxy</code>（注意：<b>不含 worker</b>——同一 proxy 的多个 worker 共享一条进度？不，见下）。</p>
+<div class="note">严谨说明（已证实）：index 不含 worker，但每个 worker 核有自己的 scratch 区（<code>Scratch(OwnerWorkerCore(proxy,worker))</code>），所以同一 proxy 的不同 worker 在各自 scratch 的同一 index 各记各的进度，互不覆盖。worker0 汇总时去读同伴 scratch 的同 index（L673-674）。</div>
+<p>状态值：0=未开始；1..chunks=已消费 chunk next-1；0xffffffff=全部消费完；0xfffffffe=已向 proxy 发 DISPATCH_REUSABLE。</p>
+<p>流程：</p>
+<ol>
+<li><code>0xfffffffe</code> → true（完事）。</li>
+<li><code>0xffffffff</code> → worker0 汇总：查 peer worker 的 scratch 同 index 都是 0xffffffff；齐了则向 <code>proxyRank = sourceServer_*rps + proxy</code> 窗口写 <code>OwnerPipelineAddress(src, rankInServer, maxChunks+1) = DISPATCH_REUSABLE</code>（告诉 proxy：本 rank 把你的货全拉完了），state=0xfffffffe。<b>非 worker0 直接返回 true</b>。</li>
+<li>等 <code>OwnerPipelineAddress(src, proxy, 0) == DISPATCH_METADATA_READY</code>（接收核 14.10 发的）。</li>
+<li>读<b>自己窗口</b>的 fanout 头（<code>DispatchMetadataFanoutOffset(layout_, rps, src, proxy)</code>，proxy=本核服务的 proxy=写入者 rankInServer）：packets=w0、packetOffset=w2、memberOffset=w4、ingress=w6|w7&lt;&lt;32（<b>这两个词就是 WriteMetadataHeader 填的 ingressOffsetLo/Hi</b>）。</li>
+<li>next==0 → 置 1（已读头）；next&gt;chunks → 置 0xffffffff。</li>
+<li>chunk=next-1，等 <code>OwnerPipelineAddress(src, proxy, chunk+1) == DISPATCH_CHUNK_READY</code>。</li>
+<li>区间划分：<code>myBegin = begin + (end-begin)*worker/workers</code>，<code>myEnd = begin + (end-begin)*(worker+1)/workers</code>（整数比例切分，worker 间不重不漏）。</li>
+<li><b>proxyRank = sourceServer_*rps + proxy（同节点！）</b>，<code>proxyBatch = WindowIn(proxyRank) + DispatchPayloadAddress(layout_, ingress)</code>；<code>tokenOffset = AlignUp(packetOffset + packets*12)</code>；调 <code>ConsumeMetadataLaneSlice(...)</code> 拉数据。L725-729 注释：<b>若用 sourceServer 会解析到远端节点 rank，LoadPeerBytes 变成跨设备 MTE 访问 → 507035</b>。payload 在同号 twin（proxy）窗口里，只有元数据跨 server 扇出——这是 owner-fanout 双键寻址 (sourceServer, proxy=写入者 rankInServer) 的核心。</li>
+<li>next+1 写回，返回 false（继续循环）。</li>
+<p><b>为什么 ingress 在 fanout 头里</b>：每个源 server 的 ingress 槽位动态分配（14.4.4），fanout 头把该值带给每个 owner，owner 才知道去 proxy 窗口的哪段读。这就是 plan.h L209 注释"ingress offsets used by owner-fanout header"的全部含义。</p>
+<h2 id="14.12">14.12 RunPipeline 主循环（L740-778）</h2>
+<pre><code>
+while (true) {
+    bool done = true;
+    for (server...)   if (aiv==sendCore) done &amp;= TrySendServer(server, state);
+                      if (aiv==recvCore) done &amp;= TryReceiveSource(server, state);
+    for (proxy...) for (worker...) if (aiv==OwnerWorkerCore(proxy,worker))
+                       for (source...) done &amp;= TryConsumeOwner(source, proxy, worker, workers, state);
+    if (done) break;
+    AscendC::GetSystemCycle();
+}
+</code></pre>
+<ul>
+<li><b>每个核每轮只做自己的角色</b>：发送核 0/1、接收核 2/3、worker 核 4..47。<code>done &amp;=</code> 表示"我负责的所有子任务都完成才算完"。</li>
+<li>非本核角色跳过；不属于任何角色的核（不存在，48 核正好分完）done 恒 true。</li>
+<li><code>GetSystemCycle()</code>：让流水线在空转时让出，避免死循环把 MTE/S 流水线堵死（也给 flag 到达留时间）。</li>
+<li><b>退出条件是全角色 done</b>：发送双 ACK 齐、接收 reverse_done 写、消费全 0xfffffffe。任一未完成就继续自旋——这是软件流水，不是硬件 event。</li>
+<h2 id="14.13">14.13 扇出元数据族（L805-890）</h2>
+<h3>DispatchMetadataAddress（L805-808）</h3>
+<p><code>DispatchMetadataFanoutOffset(layout_, rps, sourceServer, rankInServer)</code> = <code>dispatchFanoutOffset + (sourceServer*rps + rankInServer)*fanoutBatchStride</code>。<b>双键 (sourceServer, rankInServer)</b>：本 rank 作为接收核时，"我（rankInServer）从 sourceServer 收到的那批"的元数据要扇出到所有 owner 的窗口同一相对槽位。每个 owner 消费时按 (src, proxy) 取，proxy=写入者的 rankInServer，于是互不覆盖。</p>
+<h3>WriteMetadataHeader（L810-829）</h3>
+<p>向 dst（owner 窗口的 fanout 槽）写 32B 头：w0=packetCount、w1=memberCount、w2=32（packetMeta 偏移）、<b>w3=0（tokenRecord 偏移——置 0 表示"本 owner 不适用"</b>，注释 L817；token 偏移由消费侧用 packets 重算）、w4=memberOffset=AlignUp(32+packets*12)、w5=0、w6/w7=ingressOffset lo/hi。</p>
+<p><b>为什么重算 memberOffset 而不照抄网络头的 w4</b>：fanout 槽的 batch stride 布局 member 区起点不同（fanoutBatchStride 的 memberMetaOffset 定义在 plan.h L619-621），且 fanout 头里 packetMeta 紧跟头（32+packets*12 对齐），与网络批相同的布局才能让 CopyPacket/MemberMetaRangeToOwner 的目标地址一致。</p>
+<h3>CopyPacketMetaRangeToOwner / CopyMemberMetaRangeToOwner（L844-872）</h3>
+<p>从源 batch（本窗口 ingress 槽）的 packetMetaOffset/memberMetaOffset 起，把 [begin,end) 区间搬到 owner 窗口 fanout 槽的对应位置（CopyPeerBytes，同节点 HCCS 拷贝）。memberOffset 按 fanout 布局重算（L866-867）。</p>
+<h3>FanoutMetadataForOwnerGroup（L874-890）</h3>
+<p><code>localAiv==0</code> 写头（避免多核重复写头竞争）；packet/member 区间按 groupSize 比例切分。<b>当前调用点都是 (0,1)</b>（接收核单线程扇出），groupSize 参数为将来并行化预留——这是"为已知扩展留参数、但不过度设计"的取舍。</p>
+<h2 id="14.14">14.14 PersistReverseBatch（L892-935）——combine 的回程单</h2>
+<p>注释 L892-895 原文：在目标 server 的 proxy 卡上，把源 server batch 的路由信息持久化成反向索引，供 combine 把专家计算结果回送到正确的源 token。</p>
+<p>对每个 ordinal ∈ [begin, end)：</p>
+<ol>
+<li>读 PacketMeta → {sourceToken, begin(memberBegin), count}。</li>
+<li><code>index = sourceServer*maxBs + ordinal</code>；写 <code>ReversePacketDesc{sourceServer*rps + rankInServer, sourceToken}</code> 到 plan <code>reversePacket</code> 区——<b>combine 据此知道"这行结果要送回哪个 rank 的哪个 token"</b>。注意 sourceRank 写的是 <code>sourceServer*rps + rankInServer</code>：源 server 的同号 twin，即真正持有该 token 的 rank。</li>
+<li>先把 k 条 <code>ReverseMember</code> 全填 INVALID_SLOT(-1)，再逐 member：读 MemberMeta{expert,row,slot}，再读该 packet 的 topkRoute[slot] 取 weightBits，写 <code>ReverseMember{expert,row,slot,weightBits}</code> 到 <code>reverseMember + index*k + slot</code>。<b>先填 -1 再覆盖</b>：token 发往该 server 的 member 可能少于 k（部分专家在另一 server），空余 slot 保持 -1，combine 跳过。</li>
+<p><b>为什么 dispatch 就建反向索引而不是 combine 现场解析</b>：反向索引写在 proxy 卡（持久 GM plan），跨后续多次 dispatch 与 window 复用都保留（plan.h L152 注释"retained across later dispatches and window reuse"）；combine 只需按图索骥，不必再解析网络批。</p>
+<h2 id="14.15">14.15 消费族（L937-1075）</h2>
+<h3>ConsumeMetadataPacket（L949-984）——单 packet 的落盘</h3>
+<li>读 PacketMeta{sourceToken, memberBegin, memberCount}；<code>memberCount==0</code> 跳过；<b><code>memberCount &gt; k</code> 跳过</b>（防御：元数据已坏，继续解析会把 compactRows 写越界 → vector core exception，注释 L962-963）。</li>
+<li><code>CollectLocalPacketMembers</code> 筛出属于本 rank 专家的 member，得 compactRows[]（本 rank recv_ 的行号）。</li>
+<li><code>LoadPacketTopkRoute</code>：从 proxyBatch 的 tokenRecord + <code>DispatchTopkRouteOffset(h, sizeof(T))</code> 读 k 条 {expert, weightBits}。</li>
+<li><code>CopyPacketTopkRouteToRows</code>：对每个命中 member 的行 row，写 <code>recvTopk_[row*k .. +k]</code> 与 <code>recvWeights_[row*k .. +k]</code>——<b>整 k 条路由都写</b>，不只命中的那条（recv_topk 需要完整 topk 列表供后续 reduce）。</li>
+<li><code>CopyPacketPayloadToRows</code>：把 tokenRecord 的 payload（h*sizeof(T)=14336B）按 16KB 分片 LoadPeerBytes 进 copyUb，再对每个 compactRow <code>DataCopyPad</code> 写到 <code>recv_ + row*h*sizeof(T) + byteOffset</code>，同步 MTE3_S。<b>一读多写</b>：同 token 命中本 rank 多个 member（多个本地专家行）时只拉一次网络数据。</li>
+<h3>CollectLocalPacketMembers（L986-1028）——归属与越界判定</h3>
+<ul>
+<li><code>rowBound = plan_[localExpertOffset+last] + plan_[localExpertCount+last]</code>：本 rank recv_ 的最高合法行（注释 L991-993：越过它写 recv_ 会在 MTE3 写时 fault）。</li>
+<li><code>expertBegin = sourceServer_*expertsPerServer_</code>；expert 不在本 server 段 → 跳过（发往本 server 的 member 专家必然在本 server，防御性）。</li>
+<li><code>ownerInServer = (expertId / localExperts_) % rps != rankInServer</code> → 跳过（不是本 rank 的专家）。</li>
+<li><code>row = localExpertOffset[localExpert] + expertRow</code>；<code>row &gt;= rowBound</code> → 跳过。</li>
+<li><code>localMemberCount &gt;= kMaxTopk</code> → break（栈数组防爆）。</li>
+<h3>CopyPacketTopkRouteToRows（L1043-1057）</h3>
+<p>先把 routeExperts/weightBits 转成 uint32 栈数组（StoreWords 需要），再逐 member 写整 k 条。<code>rowOffset = compactRows[member] * k</code>。</p>
+<h2 id="14.16">14.16 入口函数（L1100-1139）</h2>
+<pre><code>
+REGISTER_TILING_DEFAULT(...); TPipe pipe;
+if (TILING_KEY_IS(13000)) {
+#if (ORIG_DTYPE_X == DT_BF16 || ORIG_DTYPE_X == DT_FLOAT16)
+    GET_TILING_DATA_WITH_STRUCT(...);
+    TBuf rdmaUb;  pipe.InitBuffer(rdmaUb, 64U);
+    TBuf copyUb;  pipe.InitBuffer(copyUb, kPeerCopyTileBytes);
+    auto doorbellUb = rdmaUb.GetWithOffset&lt;uint64_t&gt;(1U, 0U);
+    auto headUb     = rdmaUb.GetWithOffset&lt;uint32_t&gt;(1U, 32U);
+    ...
+    hcommTensor = copyTensor;   // A3: hcomm 不用
+    op.Init(...); op.Process();
+#endif
+}
+</code></pre>
+<li><code>TILING_KEY_IS(13000)</code>：注释 L1108-1110——声明这个 key 才让 op 编译器生成 <code>_13000</code> funcEntry；host 侧 <code>SetTilingKey(13000U)</code> 与之配对，没有它只生成默认 key-0 入口。</li>
+<li><b>headUb 偏移 32 的 507035 注释（L1123-1126，原文）</b>：DataCopyPad 的 UB→GM 方向要求 UB 地址 32B 对齐；head 原放在偏移 16，与 doorbell 挤在同一个 32B 块里，PostRdmaSend 回写 head 时 UB 地址未对齐，触发 vector core exception（507035）。notify 已按同样方式修正为 32。<b>rdmaUb 64B 布局</b>：doorbell@[0,8)、padding@[8,32)、head@[32,36)。</li>
+<li>A3 无 <code>__DAV_C310__</code>，<code>hcommTensor = copyTensor</code>（占位，comm_.Init 在 A3 不使用 hcomm）。</li>
+<h2 id="14.17">14.17 满载工作例（bs=64, maxBs=64, k=8, h=7168, bf16 eb=2, serverNum=2, rps=16, worldSize=32, rounds=1, slots=64, aivNum=48）</h2>
+<h3>14.17.1 record 与 chunk</h3>
+<li><code>DispatchTopkRouteOffset = AlignUp(7168*2) = 14336</code>；<code>recordStride = AlignUp(14336 + 8*8) = AlignUp(14400) = 14400</code>。</li>
+<li><code>DispatchChunkPackets(64, 14400) = min(64, max(1, 131072/14400)) = min(64, 9) = 9</code>；<code>maxChunks = (64-1)/9+1 = 8</code>。</li>
+<li>满载 packets=64 ⇒ chunks=8；最后 chunk 有 64-7*9=1 条。</li>
+<h3>14.17.2 batch 布局（outbound/ingress 同构）</h3>
+<table>
+<tr><th>段</th><th>偏移</th><th>计算</th></tr>
+<tr><td>头</td><td>0</td><td>32B</td></tr>
+<tr><td>PacketMeta</td><td>32</td><td>64×12=768 → 末端 800</td></tr>
+<tr><td>tokenRecordOffset</td><td>800</td><td>AlignUp(800)=800</td></tr>
+<tr><td>TokenRecord</td><td>800</td><td>64×14400=921600 → 末端 922400</td></tr>
+<tr><td>memberMetaOffset</td><td>922400</td><td>AlignUp(922400)</td></tr>
+<tr><td>MemberMeta</td><td>922400</td><td>512×12=6144 → 末端 928544</td></tr>
+<tr><td><b>batchStride</b></td><td><b>928544</b></td><td>AlignUp64(928544)（本身已是 64 倍数）</td></tr>
+</table>
+<p><code>dispatchPayloadCapacity = 2*2*928544 = 3,714,176</code>。</p>
+<p><code>outboundBase[0]=0</code>、<code>outboundBase[1]=928544</code>，<code>outboundTotalBytes=1,857,088</code>。</p>
+<p><b>ingress 动态分配</b>（源 server 0/1 各 928544B）：recv/send ingress[0]=1,857,088、ingress[1]=2,785,632，末端 3,714,176 = capacity——<b>恰好占满</b>，证明容量公式 <code>2*serverNum*batchStride</code> 是最坏情况（双方向都满载）的紧上界。</p>
+<h3>14.17.3 window 关键偏移（MakeWindowLayout 输出）</h3>
+<table>
+<tr><th>字段</th><th>数值</th><th>推导</th></tr>
+<tr><td>dispatchPayloadOffset</td><td>114,944</td><td>metadataEnd（notify 各区 AlignUp 后，推导见 13 章）</td></tr>
+<tr><td>dispatchPayloadCapacity</td><td>3,714,176</td><td>2×2×928544</td></tr>
+<tr><td>fanoutBatchStride</td><td>6,944</td><td>AlignUp64(AlignUp(32+64×12)=800 + 512×12=6144)=6944</td></tr>
+<tr><td>dispatchFanoutOffset</td><td>3,829,120</td><td>AlignUp64(114944+3714176)</td></tr>
+<tr><td>dispatchFanoutBytes</td><td>222,208</td><td>2×16×6944</td></tr>
+<tr><td>dispatchPipelineFlagOffset</td><td>4,051,328</td><td>AlignUp64(3829120+222208)</td></tr>
+<tr><td>pipelineFlagBytes</td><td>5,120</td><td>2×16×(8+2)×8</td></tr>
+<tr><td>partialOffset</td><td>4,056,448</td><td>—</td></tr>
+<tr><td>stateOffset</td><td>2,002,770,816</td><td>AlignUp64(returnPartialOffset+returnPartialBytes)（partial 区 ~1.997GB，推导见 13 章）</td></tr>
+<tr><td>stateLaneStride</td><td>280</td><td>16 + 16×16 + 8</td></tr>
+<tr><td><b>requiredBytes</b></td><td><b>2,002,779,776</b></td><td>AlignUp64(stateOffset + 2×2×1×280×8 = 8960) = 2,002,779,776</td></tr>
+</table>
+<p><code>SourcePipelineAddress(src=0, dst=1, slot=0)</code> = stateOffset + ((1×2+0)×280 + 13 + 256 + 0)×8 = stateOffset + 829×8 = <b>2,002,777,448</b>。</p>
+<p><code>OwnerPipelineAddress(src=1, proxy=15, slot=9)</code> = 4,051,328 + ((1×16+15)×10+9)×8 = 4,051,328+319×8 = <b>4,053,880</b>。</p>
+<h3>14.17.4 48 核分工一览</h3>
+<table>
+<tr><th>aiv</th><th>角色</th><th>职责</th></tr>
+<tr><td>0</td><td>发送核→server0 + （打包/接收核无关）</td><td>TrySendServer(0)</td></tr>
+<tr><td>1</td><td>发送核→server1</td><td>TrySendServer(1)</td></tr>
+<tr><td>2</td><td>接收核←server0</td><td>TryReceiveSource(0)</td></tr>
+<tr><td>3</td><td>接收核←server1</td><td>TryReceiveSource(1)</td></tr>
+<tr><td>4..47</td><td>owner worker</td><td>(proxy=0..15, worker 0..2/0..1)：TryConsumeOwner(src∈{0,1})</td></tr>
+</table>
+<p>打包阶段 BuildBatchMeta 由 aiv0/1 各写一条；BuildRecordsParallel 128 条按 48 核平分（每核 2~3 条）。</p>
+<h2 id="14.18">14.18 已证实 / 推断 / 遗留</h2>
+<p><b>已证实（源码+注释直接证据）</b>：</p>
+<li>全部行号、常量、公式、状态机 bit 布局、flag 协议、双键寻址、507035 三处注释（headUb 32、proxyRank 同节点、cacheWriteThrough 必要性）。</li>
+<li>ingress 动态分配链路：notify AssembleBaseAcksAtProxies 计算 → BaseAck 回传 → ApplyAllReturnedRowBases 存 sendIngress；recvIngress 由目标侧 notify 存。</li>
+<li>反向索引语义（ReversePacketDesc/ReverseMember，先填 -1）。</li>
+<p><b>推断（无源码直接注释，据行为推理）</b>：</p>
+<li><code>FanoutMetadataForOwnerGroup</code> 的 (localAiv, groupSize) 参数为并行化预留（当前恒为 (0,1)）。</li>
+<li>发送侧 <code>WriteBatchRange</code> 的 ok 目前不驱动状态机动作，仅防静默失败。</li>
+<p><b>遗留</b>：</p>
+<li>TrySendServer 中 RDMA 失败（ok=false）无重试路径，失败将表现为对端 flag 不到、最终依赖 Drain 超时暴露；未在源码中找到更强的错误传播（DISPATCH_PIPELINE_ERROR 枚举存在但 dispatch kernel 未使用——如实记录）。</li>
+<li>BuildBatchMeta 用 <code>AlignUp</code>（32B）、plan.h 同公式用 <code>AlignUp64</code>（64B）：满载例数值一致，但对某些 (packets, recordStride) 组合可能给出不同 tokenOffset/memberOffset——发送端用 BuildBatchMeta 的公式、接收侧 plan.h 公式重算头时理论上一致性依赖"两端参数相同"。已核对：两端实际都用同一组 (packets, recordStride)，且 tokenOffset 恒为 64 倍数场景相同，但<b>严格说这是两个独立实现</b>，标记为需要注意的 ABI 细节。</li>
+<h2 id="s1">下一章预告</h2>
+<p>第 15 章：combine kernel（<code>cam_moe_combine_normal_layered.cpp</code>，741 行）——专家计算完成后，如何按本章 PersistReverseBatch 留下的回程单，把结果 partial 写回源 rank 并归约。</p>
+
+</main>
+</div>
+</body>
+</html>

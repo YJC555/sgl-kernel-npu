@@ -45,6 +45,15 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
   <a href="D-values-next.html">05 · 常量与后续</a>
   <a href="06-compare.html">06 · 实现对照</a>
   <a href="07-call-trace.html">07 · 调用顺序与打点</a>
+  <a href="08-window-model.html">08 · 窗口模型</a>
+  <a href="09-plan-abi.html">09 · plan ABI</a>
+  <a href="10-comm-transport.html">10 · 通信适配层</a>
+  <a href="11-entry-chain.html">11 · 入口链</a>
+  <a href="12-tiling-host.html">12 · tiling/host</a>
+  <a href="13-notify-kernel.html">13 · notify kernel</a>
+  <a href="14-dispatch-kernel.html">14 · dispatch kernel</a>
+  <a href="15-combine-kernel.html">15 · combine kernel</a>
+  <a href="16-constants-verification.html">16 · 常量与验收</a>
   <h3>快速跳转</h3>
   <a href="#terms">术语表</a>
   <a href="#arch">平台与目录对应</a>
@@ -64,6 +73,18 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
 <li><a href="B-pipeline.html">04 · 本仓全链路</a>：这些代码在真实运行链路中的先后位置</li>
 <li><a href="D-values-next.html">05 · 常量与后续</a>：常量推导、验收判据、失败排查</li>
 <li><a href="07-call-trace.html">07 · 调用顺序与打点</a>：从一条命令到三个算子，每个函数归属哪一层、每条打点怎么算</li>
+</ol>
+<b style="margin-top:10px;display:block">第二部分：逐行精讲（08–16，按调用链顺序）</b>
+<ol style="margin:8px 0 0 18px;padding:0">
+<li><a href="08-window-model.html">08 · 窗口模型</a>：HCCL 窗口里每一块字节是谁的、在哪个偏移、为什么</li>
+<li><a href="09-plan-abi.html">09 · plan ABI</a>：plan.h 纯函数契约——布局推导、Phase/flag、magic/version</li>
+<li><a href="10-comm-transport.html">10 · 通信适配层</a>：CommAdapter 的 RDMA/对端拷贝原语与窗口寻址</li>
+<li><a href="11-entry-chain.html">11 · 入口链</a>：Python Buffer → C++ internode_dispatch/combine → 分层判定</li>
+<li><a href="12-tiling-host.html">12 · tiling/host</a>：三个算子的 op_host tiling 与 workspace 构造</li>
+<li><a href="13-notify-kernel.html">13 · notify kernel</a>：计数协议——PublishCountControls、前缀和、BaseAck</li>
+<li><a href="14-dispatch-kernel.html">14 · dispatch kernel</a>：发送 chunk、owner 扇出、消费、反向索引持久化</li>
+<li><a href="15-combine-kernel.html">15 · combine kernel</a>：五段流水、fp32 加权归约、returnBase 握手</li>
+<li><a href="16-constants-verification.html">16 · 常量与验收</a>：常量总表、requiredBytes 端到端推导、验收判据、运行脚本</li>
 </ol>
 </div>
 
@@ -107,6 +128,19 @@ pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12
 <div class="card"><b><a href="D-values-next.html">05 · 常量与后续</a></b><div class="small">14400 / 800 / 922400 / 925344 等常量逐个推导；易误解点；验收判据与后续操作清单。</div></div>
 <div class="card"><b><a href="06-compare.html">06 · 实现对照</a></b><div class="small">按对标仓 A3 路线逐阶段对照本仓：哪些相同、为什么必须相同；哪些不同、差异与设计取舍。</div></div>
 <div class="card"><b><a href="07-call-trace.html">07 · 调用顺序与打点</a></b><div class="small">按真实调用顺序：两个 shell 脚本 → Python 测试 → Buffer/dispatch/combine → aclnn → tiling → 三个 kernel；全部 <code>[ln]</code>/<code>[ln-host]</code> 打点的函数归属、行号、字段计算与定位顺序。</div></div>
+</div>
+
+<h2>文档索引（第二部分：逐行精讲 08–16）</h2>
+<div class="grid">
+<div class="card"><b><a href="08-window-model.html">08 · 窗口模型</a></b><div class="small">HCCL 窗口逐段推导：顶部保留区、selector/state lane、payload arena 的共用规则；requiredBytes 从哪来。</div></div>
+<div class="card"><b><a href="09-plan-abi.html">09 · plan ABI</a></b><div class="small">plan.h 的纯函数契约：布局推导、Phase/flag 编码、PLAN_MAGIC/PLAN_VERSION，host 与 kernel 共用的唯一真相源。</div></div>
+<div class="card"><b><a href="10-comm-transport.html">10 · 通信适配层</a></b><div class="small">CommAdapter：PostRdmaSend / LoadPeerBytes / CopyPeerBytes 三类原语，以及对端窗口地址（windowsIn/Out）的取法。</div></div>
+<div class="card"><b><a href="11-entry-chain.html">11 · 入口链</a></b><div class="small">Python Buffer → C++ internode_dispatch/combine → layered 判定 → aclnn 注册；A3/A5 分叉点。</div></div>
+<div class="card"><b><a href="12-tiling-host.html">12 · tiling/host</a></b><div class="small">notify/dispatch/combine 三个 op_host tiling：attr 解析、Mc2CcTilingConfig、16MB 系统 workspace、tiling key 13000。</div></div>
+<div class="card"><b><a href="13-notify-kernel.html">13 · notify kernel</a></b><div class="small">计数协议：PublishCountControls、跨 server 计数交换、前缀和 localExpertOffset、BaseAck 回程。</div></div>
+<div class="card"><b><a href="14-dispatch-kernel.html">14 · dispatch kernel</a></b><div class="small">发送 chunk 推进、owner 扇出双键寻址、compact rows 消费、PersistReverseBatch、Reusable 释放。</div></div>
+<div class="card"><b><a href="15-combine-kernel.html">15 · combine kernel</a></b><div class="small">五段流水、2 sender+46 worker、fp32 加权归约（CAST_RINT）、returnBase 握手、CombineWindowLayout 全表。</div></div>
+<div class="card"><b><a href="16-constants-verification.html">16 · 常量与验收</a></b><div class="small">常量总表与逐项推导、requiredBytes=2,002,779,776 端到端闭合、calc_diff&lt;1e-5 判据、三个运行脚本。</div></div>
 </div>
 
 <h2 id="rules">严谨性约定</h2>

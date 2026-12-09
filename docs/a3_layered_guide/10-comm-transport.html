@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>10 · 传输层：`cam_moe_layered_comm.h` 逐行（WQE 怎么构造、为什么）</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+h4{font-size:14px;margin:16px 0 6px;color:#b9c6da}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+pre code{background:transparent;padding:0}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+b{color:#e6ebf5}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <a href="06-compare.html">06 · 实现对照</a>
+  <a href="07-call-trace.html">07 · 调用顺序与打点</a>
+  <a href="08-window-model.html">08 · 窗口模型</a>
+  <a href="09-plan-abi.html">09 · plan ABI</a>
+  <a href="10-comm-transport.html">10 · 通信适配层（本页）</a>
+  <a href="11-entry-chain.html">11 · 入口链</a>
+  <a href="12-tiling-host.html">12 · tiling/host</a>
+  <a href="13-notify-kernel.html">13 · notify kernel</a>
+  <a href="14-dispatch-kernel.html">14 · dispatch kernel</a>
+  <a href="15-combine-kernel.html">15 · combine kernel</a>
+  <a href="16-constants-verification.html">16 · 常量与验收</a>
+  <h3>本页跳转</h3>
+  <a href="#10.0">10.0 文件开头注释（L17-22）——协议的"总纲"</a>
+  <a href="#10.1">10.1 `SyncFunc&lt;event&gt;`（L24-30）——AIV 事件同步</a>
+  <a href="#10.2">10.2 `CommAdapter::Init`（L35-56）——拿到两张表的指针</a>
+  <a href="#10.3">10.3 地址解析：`GetBufferAddrByRankId` / `WindowIn` / `WindowOut`（L74-105）</a>
+  <a href="#10.4">10.4 `PostRdmaSend`（L134-215）——核心：A3 的 WQE 构造</a>
+  <a href="#10.5">10.5 `Drain`（L405-439）——等 WQE 完成</a>
+  <a href="#10.6">10.6 调试辅助族（L110-403）：为什么这么多 "null 安全" 读取</a>
+  <a href="#10.7">10.7 与 08/09 章的接口总结</a>
+  <a href="#10.8">10.8 严谨性备注</a>
+</nav>
+<main>
+<h1>10 · 传输层：<code>cam_moe_layered_comm.h</code> 逐行（WQE 怎么构造、为什么）</h1>
+<div class="note">本讲对象：<code>csrc/deepep/ops/op_kernel/cam_moe_layered_comm.h</code>（436 行）。<br>这是三个 kernel 共同依赖的 <code>CommAdapter</code>。读完本讲，你应该能回答：<br>一次 RDMA 发送，从"调用 <code>PostRdmaSend</code>"到"对端可见"，中间每一字节写进哪里、为什么。</div>
+<hr>
+<h2 id="10.0">10.0 文件开头注释（L17-22）——协议的"总纲"</h2>
+<pre><code>
+910_93 uses the same data plane as A5: tiling declares AlltoAll with
+AIV_ENGINE and aclnn selects the MTE server, so HCCL builds the AIV engine
+context and publishes the AiRMA QP/SQ/mem-key table in
+HcclOpResParam::aiRMAInfo. Every non-local send is an RDMA write posted by
+PostRdmaSend (WQE + doorbell); the peer window address only supplies the
+remote virtual address written into the WQE, never a local copy target.
+</code></pre>
+<p>拆解（每条都有后续代码印证）：</p>
+<ol>
+<li><b>A3 与 A5 数据面相同</b>：都靠 tiling 声明 <code>AlltoAll</code> + <code>AIV_ENGINE</code>，aclnn 选 MTE server。</li>
+<li>HCCL 因此构建 AIV engine 上下文，并把 QP/发送队列/内存 key 表发布到 <code>HcclOpResParam::aiRMAInfo</code>。</li>
+<li><b>一切非本卡发送 = RDMA write</b>：构造 WQE + 敲 doorbell，NIC 搬运。</li>
+<li><b>对端窗口地址只是 WQE 里的远端虚拟地址</b>，不是本卡可拷贝的目标——这纠正了一个常见误解</li>
+<p>   （在 A5 上窗口地址可用于 DataCopy；在 A3 的跨机路径上它只进 WQE）。</p>
+<h3>10.0.1 为什么 A3 能直接复用 A5 的 QP 描述符 ABI</h3>
+<p>A3（910_93）与 A5 的 AiRMA 描述符结构（<code>HcclAiRMAInfo</code>、<code>HcclAiRMAWQ</code>、<code>HcclAiRMAMemInfo</code>、<code>MemDetails1</code>）</p>
+<p>由 HCCL 发布，device 侧 kernel 只需按 <code>sizeOfAiRMAWQ</code>/<code>sizeOfAiRMAMem</code> 步长遍历。</p>
+<p>只要 CANN 版本发布的布局不变，kernel 的硬编码偏移（L166-186）就不用改。</p>
+<p>这是"一处发布、两端读取"：kernel 从不假设自己分配 QP，只消费 HCCL 给的表。</p>
+<hr>
+<h2 id="10.1">10.1 <code>SyncFunc&lt;event&gt;</code>（L24-30）——AIV 事件同步</h2>
+<pre><code>
+template &lt;AscendC::HardEvent event&gt;
+__aicore__ inline void SyncFunc() {
+    const int32_t eventId = static_cast&lt;int32_t&gt;(GetTPipePtr()-&gt;FetchEventID(event));
+    AscendC::SetFlag&lt;event&gt;(eventId);
+    AscendC::WaitFlag&lt;event&gt;(eventId);
+}
+</code></pre>
+<p>Fetch→Set→Wait：先取事件 ID，置位，再等置位生效。这是 AIV 上"我写的数据对后续核可见"的屏障。</p>
+<p>在发送路径里，它被用来保证"AIV 把 batch 从 UB 写回 GM 完成后，才开始发 WQE"（对应 G5 的 flush，见 14 章）。</p>
+<hr>
+<h2 id="10.2">10.2 <code>CommAdapter::Init</code>（L35-56）——拿到两张表的指针</h2>
+<pre><code>
+context_ = (__gm__ HcclOpParam *)AscendC::GetHcclContext&lt;AscendC::HCCL_GROUP_ID_0&gt;();
+#ifndef __DAV_C310__   // A3 分支
+rdmaInfo_ = (__gm__ HcclAiRMAInfo *)context_-&gt;aiRMAInfo;
+#else                  // A5 分支
+rdmaContext_ = (__gm__ CamMoeLayeredCommContext *)roceContext;
+...roce_.Init / uboe_.Init...
+#endif
+</code></pre>
+<ul>
+<li><code>GetHcclContext&lt;HCCL_GROUP_ID_0&gt;()</code>：<b>HCCL 组 0</b> 的上下文。为什么是组 0？EP 通信域由 tiling 在 <code>Mc2CcTilingConfig</code></li>
+<p>  里声明，其 group id 固定为 0（见 12 章）。kernel 不猜组号，直接用宏。</p>
+<li>A3 分支：<code>aiRMAInfo</code> 是 <code>HcclOpParam</code> 里的<b>一个指针字段</b>。注意它可能为 null——<code>HcclEngineCtxGet</code> 失败的场景下</li>
+<p>  HCCL 不发布表。<code>PostRdmaSend</code> 的第一行就判 null（L142），返回 false，调用方 <code>bail out</code>，<b>绝不静默退化为窗口拷贝</b></p>
+<p>  （注释 L43-45 明说：silently falling back to a window copy 是不允许的——因为那会绕过真实拓扑，给出错误性能/错误语义）。</p>
+<li>A5 分支按 <code>protocol</code> 选 ROCE 或 UBOE 传输。</li>
+<hr>
+<h2 id="10.3">10.3 地址解析：<code>GetBufferAddrByRankId</code> / <code>WindowIn</code> / <code>WindowOut</code>（L74-105）</h2>
+<pre><code>
+if (rank == rankId_)  return (GM_ADDR)context_-&gt;localWindowsIn;
+auto *relation = (__gm__ HcclRankRelationResV2 *)context_-&gt;remoteRes[rank].nextDevicePtr;
+return relation == nullptr ? (GM_ADDR)nullptr : (GM_ADDR)relation-&gt;windowsIn;
+</code></pre>
+<li>本卡：<code>localWindowsIn</code>（自己的接收缓冲）。</li>
+<li>对端：<code>remoteRes[rank].nextDevicePtr</code> 指向 <code>HcclRankRelationResV2</code>，取其 <code>windowsIn</code>。</li>
+<p>  <b>这是 G4 改动的落点</b>（对照基线：基线可能只取 local 或按 A5 方式取）。</p>
+<li><code>nullptr</code> 兜底：对端窗口没建立时返回 null，而不是解引用野指针——宁可让后续 <code>PostRdmaSend</code> 返回 false，</li>
+<p>  也不能让 kernel 把地址 0 塞进 WQE（注释 L141-142："a WQE with remote address 0 would corrupt the peer"）。</p>
+<p><code>WindowOut</code> 与 <code>WindowIn</code> 对称：本卡 <code>localWindowsOut</code>，对端 <code>remoteRes[rank].windowsOut</code>。</p>
+<hr>
+<h2 id="10.4">10.4 <code>PostRdmaSend</code>（L134-215）——核心：A3 的 WQE 构造</h2>
+<p>签名：</p>
+<pre><code>
+bool PostRdmaSend(GM_ADDR src, GM_ADDR dst, uint32_t dstRank, uint32_t bytes,
+                  LocalTensor&lt;uint64_t&gt; &amp;doorbellUb, LocalTensor&lt;uint32_t&gt; &amp;headUb,
+                  uint64_t timeoutCycles = 0U)
+</code></pre>
+<h3>10.4.1 第一步：流控（L142-163）</h3>
+<pre><code>
+if (rdmaInfo_ == nullptr || src == nullptr || dst == nullptr) return false;
+auto qpNum = rdmaInfo_-&gt;qpNum;
+auto *qp = (__gm__ HcclAiRMAWQ *)(rdmaInfo_-&gt;sqPtr + dstRank * qpNum * rdmaInfo_-&gt;sizeOfAiRMAWQ);
+auto *headAddr = (__gm__ uint32_t *)qp-&gt;headAddr;
+auto *tailAddr = (__gm__ uint32_t *)qp-&gt;tailAddr;
+cacheWriteThrough((__gm__ uint8_t *)headAddr, sizeof(uint64_t));
+uint64_t head = *headAddr;
+const uint64_t start = AscendC::GetSystemCycle();
+AscendC::PipeBarrier&lt;PIPE_ALL&gt;();
+while (true) {
+    cacheWriteThrough((__gm__ uint8_t *)tailAddr, sizeof(uint64_t));
+    if (head - *tailAddr &lt; qp-&gt;depth - 1U) break;
+    if (timeoutCycles != 0U &amp;&amp; GetSystemCycle() - start &gt; timeoutCycles) return false;
+    AscendC::GetSystemCycle();
+}
+</code></pre>
+<li><b>为什么 <code>dstRank * qpNum * sizeOfAiRMAWQ</code>？</b> HCCL 为每个目标 rank 发布 <code>qpNum</code> 个 QP，</li>
+<p>  本 kernel 只用每个对端的第 0 个 QP（AIV 与对端 QP 一一对应的说法在注释 L132-133：</p>
+<p>  "one destination rank/QP per AIV during the full submission phase"）。</p>
+<li><code>head</code>（生产者 index，本 kernel 维护）与 <code>tail</code>（消费者 index，NIC 推进）都是 GM 里的 u32。</li>
+<li><code>cacheWriteThrough(head, 8)</code>：<b>先回写再读</b>——head 是本 kernel 上次写的，可能在 L2 里；直接读可能读到陈旧值。</li>
+<li>循环条件 <code>head - tail &lt; depth - 1</code>：<b>留一个空位</b>。为什么不是 <code>&lt; depth</code>？环形缓冲满的标准判据是</li>
+<p>  "生产者追平消费者"；留一空位避免 head==tail 时"空/满"无法区分。</p>
+<li><code>GetSystemCycle()</code> 空转：既作为超时时钟源，也顺便让轮询不要以最高频率击穿缓存层级。</li>
+<h3>10.4.2 第二步：WQE 头 20B（L164-176）</h3>
+<pre><code>
+auto *wqe = (__gm__ uint8_t *)(qp-&gt;bufAddr + qp-&gt;wqeSize * (head % qp-&gt;depth));
+const uint64_t ownBit = (head &gt;&gt; 15U) &amp; 1U;
+*(__gm__ uint32_t *)(wqe)      = 3U | (((~ownBit) &lt;&lt; 7U) &amp; (1U &lt;&lt; 7U)) | (1U &lt;&lt; 8U);
+*(__gm__ uint32_t *)(wqe + 4U) = bytes;
+*(__gm__ uint32_t *)(wqe + 8U) = 0U;
+*(__gm__ uint32_t *)(wqe + 12U) = 1U &lt;&lt; 24U;
+*(__gm__ uint32_t *)(wqe + 16U) = 0U;
+</code></pre>
+<p>逐位拆解：</p>
+<li><code>wqe = bufAddr + wqeSize * (head % depth)</code>：WQE 在环形缓冲中的槽位。</li>
+<li><code>ownBit = (head &gt;&gt; 15) &amp; 1</code>：<b>这是"本 WQE 属于哪一轮生产周期"的位</b>。环形队列深度是 2 的幂时，</li>
+<p>  槽位每 2×depth 次复用同一物理槽。硬件用这个位区分"新旧"。<code>head&gt;&gt;15</code> 取 head 第 15 位（depth=32768 时正好一轮）。</p>
+<li>第 0 字：<code>3</code>（opcode：RDMA write?）| <code>~ownBit&lt;&lt;7</code>（对侧期望的 own 位，取反表示"这轮该轮到对方"）| <code>1&lt;&lt;8</code>（标志）。</li>
+<li><code>+12</code> 字：<code>1&lt;&lt;24</code>（SGE 个数/长度相关位）——具体 bit 语义由 hns_roce 协议定义（推断：这是 <code>rdma_rc_sq_wqe</code> 的 <code>flag</code>/<code>sge_num</code> 域）。</li>
+<h3>10.4.3 第三步：远端 key 与地址（L171-177）</h3>
+<pre><code>
+auto *remoteMem = (__gm__ HcclAiRMAMemInfo *)(rdmaInfo_-&gt;memPtr + dstRank * rdmaInfo_-&gt;sizeOfAiRMAMem);
+auto *remoteKey = (__gm__ MemDetails1 *)(remoteMem-&gt;memDetailPtr
+                  + remoteMem-&gt;sizeOfMemDetails * (uint32_t)HcclAiRMAMemType::REMOTE_INPUT);
+*(__gm__ uint32_t *)(wqe + 20U) = remoteKey-&gt;key;
+*(__gm__ uint64_t *)(wqe + 24U) = reinterpret_cast&lt;uint64_t&gt;(dst);
+</code></pre>
+<li><code>memPtr</code> 表按 <code>dstRank</code> 步长取条目；每条 <code>MemDetails1</code> 里有两把 key：<code>REMOTE_INPUT</code>（读对端窗口用）与</li>
+<p>  <code>LOCAL_OUTPUT</code>（读本卡 buffer 用）。枚举下标 <code>HcclAiRMAMemType</code> 直接当数组下标。</p>
+<li><code>wqe+20</code>：远端 rkey；<code>wqe+24</code>：<b>远端虚拟地址 = dst（对端窗口 + 调用方给的 lane 偏移）</b>。</li>
+<p>  这就是"对端窗口地址只是 WQE 里的远端 VA"的实现。</p>
+<h3>10.4.4 第四步：SGE（L178-186）</h3>
+<pre><code>
+auto *sge = wqe + sizeof(hns_roce_rc_sq_wqe);     // 跳过 WQE 头
+*(__gm__ uint32_t *)(sge) = bytes;                // SGE length
+... localKey ...
+*(__gm__ uint32_t *)(sge + 4)  = localKey-&gt;key;   // 本卡 lkey
+*(__gm__ uint64_t *)(sge + 8)  = reinterpret_cast&lt;uint64_t&gt;(src);  // 本卡源地址
+cacheWriteThrough(wqe, sizeof(hns_roce_rc_sq_wqe) + sizeof(hns_roce_lite_wqe_data_seg));
+</code></pre>
+<li>一个 SGE（scatter-gather element）描述<b>本地源</b>：长度、lkey、本地 VA。</li>
+<li><code>cacheWriteThrough(wqe, 头+段)</code>：<b>把整个 WQE 回写到 GM</b>。为什么必须？NIC 通过 DMA 读 GM，若 WQE 只停留在</li>
+<p>  L2 缓存，NIC 读到的是旧内容。这一步是"发送前 flush"的传输层版本（G5 在数据层、这里是 WQE 层）。</p>
+<h3>10.4.5 第五步：doorbell + head 回写（L187-201）</h3>
+<pre><code>
+++head;
+uint64_t db = qp-&gt;wqn | ((head % 65536ULL) &lt;&lt; 32U) | (static_cast&lt;uint64_t&gt;(qp-&gt;sl) &lt;&lt; 48U);
+doorbellUb.SetValue(0, db);
+dbGm.SetGlobalBuffer((__gm__ uint64_t *)qp-&gt;dbAddr);
+DataCopyPad(dbGm, doorbellUb, DataCopyExtParams{1U, 8U, 0U, 0U, 0U});
+...
+headUb.SetValue(0, head);
+headGm.SetGlobalBuffer(headAddr);
+DataCopyPad(headGm, headUb, DataCopyExtParams{1U, 4U, 0U, 0U, 0U});
+</code></pre>
+<li><b>doorbell 是什么</b>：通知 NIC"发送队列有新 WQE"的 MMIO 写入。不写 doorbell，NIC 不知道 WQE 就绪。</li>
+<li><code>db</code> 的位布局：低 16 位 <code>wqn</code>（队列号），32-47 位 <code>head%65536</code>（生产者 index 的低 16 位——hns_roce doorbell</li>
+<p>  只关心低位），48 位起 <code>sl</code>（服务等级/优先级）。</p>
+<li>为什么 doorbell 用 <code>DataCopyPad</code> 从 UB 敲而不是直接 <code>*(volatile uint64_t*)dbAddr = db</code>？</li>
+<p>  <b>写 MMIO 页面需要走特定数据通路</b>，直接写 GM 可能被写合并/缓存，NIC 收不到。经 UB→MTE 的 DataCopyPad 保证</p>
+<p>  以设备内存语义落到 db 地址（推断：此为 Ascend 平台约定，代码注释未展开）。</p>
+<li><code>head</code> 回写 <code>headAddr</code>：这是给<b>后续自己</b>的 <code>PostRdmaSend</code>/<code>Drain</code> 用的（head 是生产者游标）。</li>
+<hr>
+<h2 id="10.5">10.5 <code>Drain</code>（L405-439）——等 WQE 完成</h2>
+<pre><code>
+if (dstRank == rankId_) return true;                 // 本卡无需 drain
+cacheReadInvalidate(head, 4);
+const uint32_t submitted = *head;
+while (true) {
+    cacheReadInvalidate(tail, 4);
+    if (static_cast&lt;int32_t&gt;(*tail - submitted) &gt;= 0) return true;   // 关键：有符号差
+    ...
+}
+</code></pre>
+<li><b>为什么要 Drain</b>：combine 需要确保发给对端的 partial 已确认完成，才能复用该 QP/缓冲（无确认的写会覆盖未发完的数据）。</li>
+<li><code>submitted</code> 先快照。<code>*tail - submitted &gt;= 0</code> 用<b>有符号差</b>判断：注释 L420-424 讲透——</li>
+<p>  "a snapshot taken before the last post lands would otherwise wait for that exact value forever"。</p>
+<p>  即：快照 head 后，NIC 可能已经把 tail 推进超过该值；若按 <code>tail==submitted</code> 严格等，会死等一个永远追不上的精确值。</p>
+<p>  有符号比较处理回绕。</p>
+<hr>
+<h2 id="10.6">10.6 调试辅助族（L110-403）：为什么这么多 "null 安全" 读取</h2>
+<p><code>LoadPeerWindow</code>/<code>LoadQpDesc</code>/<code>LoadContextDesc</code>/<code>LoadQpState</code>/<code>LoadQpRing</code>/<code>LoadInfoRank</code>/<code>LoadMemDesc</code>/<code>LoadMemKeys</code></p>
+<p>全部遵循同一模式：<b>把可能为 null 的指针先判空，返回 0 而不是解引用崩溃</b>。</p>
+<p>它们服务于 <code>[ln]</code> 诊断探针（G9）。为什么这么设计？注释 L106-109、L228-230、L254-260 明说：</p>
+<li>远程条目缺失时报 0 而不是 fault；</li>
+<li>区分失败模式：ctx==0（拿不到上下文）≠ dim==0（结构不对）≠ size==0（AiRMA 段没建）≠ info==0（表指针没发布）；</li>
+<li>崩溃发生前先让日志有机会输出（L312-315："so either one being garbage traps the vector core before any log line"）。</li>
+<p>这是"宁可输出假零、不可 deref 崩溃"的可观测性取舍：<b>探针自身绝不能成为新的崩溃点</b>。</p>
+<hr>
+<h2 id="10.7">10.7 与 08/09 章的接口总结</h2>
+<table>
+<tr><th>kernel 需要的服务</th><th>comm.h 提供</th><th>数据来自</th></tr>
+<tr><td>对端窗口地址</td><td><code>WindowIn/Out</code></td><td>HCCL <code>remoteRes[rank].windowsIn/Out</code></td></tr>
+<tr><td>远端 rkey/lkey</td><td>WQE 里现场取</td><td>HCCL <code>memPtr</code> 表</td></tr>
+<tr><td>发送</td><td><code>PostRdmaSend</code></td><td>caller 给 src/dst/bytes</td></tr>
+<tr><td>完成确认</td><td><code>Drain</code></td><td>QP tail</td></tr>
+<tr><td>诊断</td><td>Load* 族</td><td>同源</td></tr>
+</table>
+<hr>
+<h2 id="10.8">10.8 严谨性备注</h2>
+<li>已证实（源码）：WQE 布局、流控条件 <code>head-tail&lt;depth-1</code>、Drain 有符号差、doorbell 位布局（wqn/head/sl）。</li>
+<li>推断：<code>3U|(1U&lt;&lt;8U)</code> 与 <code>1U&lt;&lt;24U</code> 的精确协议语义（hns_roce 私有定义，代码未注释）；doorbell 必须经 UB→MTE 的动机。</li>
+<li>已证实（运行日志）：notify 阶段因 QP/tail 冻结出现长时间等待（见 07 文档 [ln] 探针记录），与 L282-285 注释吻合。</li>
+
+</main>
+</div>
+</body>
+</html>
