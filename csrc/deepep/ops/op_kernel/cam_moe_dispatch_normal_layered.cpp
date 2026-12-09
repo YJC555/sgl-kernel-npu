@@ -12,6 +12,11 @@ namespace {
 constexpr uint32_t kPeerCopyTileBytes = 16U * 1024U;
 constexpr uint32_t kMaxTopk = 16U;
 
+// Cross-node posts used to wait for SQ credits forever, which turned a single
+// stalled QP into a 30-50s deadlock. With a bound, the wait gives up and the
+// caller fails fast instead of timing out.
+constexpr uint64_t kCrossPostTimeoutCycles = 1ULL << 32;
+
 template <typename T>
 class CamMoeDispatchNormalLayered
 {
@@ -37,6 +42,7 @@ public:
         scratch_ = (__gm__ uint32_t *)workspace;
         sourceServer_ = info_.epRankId / info_.ranksPerServer;
         localExperts_ = info_.moeExpertNum / info_.epWorldSize;
+        expertsPerServer_ = localExperts_ * info_.ranksPerServer;
         layout_ = MakeWindowLayout(info_.moeExpertNum, info_.epWorldSize, info_.ranksPerServer, info_.serverNum,
                                    info_.physicalRounds, info_.slotsPerServer, info_.recordStride, info_.partialStride,
                                    info_.k, info_.isHybridDeployment != 0U);
@@ -102,7 +108,9 @@ private:
             const DataCopyExtParams params{1U, count, 0U, 0U, 0U};
             const DataCopyPadExtParams<uint8_t> padParams{false, 0U, 0U, 0U};
             DataCopyPad(*copyUb_, srcTensor, params, padParams);
-            SyncFunc<HardEvent::MTE2_V>();
+            // GM -> UB -> GM has no vector stage, so the dependency is MTE2 to
+            // MTE3, not MTE2 to V (the V pipe never produces an event here).
+            SyncFunc<HardEvent::MTE2_MTE3>();
             GlobalTensor<uint8_t> dstTensor;
             dstTensor.SetGlobalBuffer(dst + offset);
             DataCopyPad(dstTensor, *copyUb_, params);
@@ -179,7 +187,9 @@ private:
             const DataCopyExtParams params{1U, count, 0U, 0U, 0U};
             const DataCopyPadExtParams<uint8_t> padParams{false, 0U, 0U, 0U};
             DataCopyPad(*copyUb_, srcTensor, params, padParams);
-            SyncFunc<HardEvent::MTE2_V>();
+            // GM -> UB -> GM has no vector stage, so the dependency is MTE2 to
+            // MTE3, not MTE2 to V (the V pipe never produces an event here).
+            SyncFunc<HardEvent::MTE2_MTE3>();
             GlobalTensor<uint8_t> dstTensor;
             dstTensor.SetGlobalBuffer(dst + offset);
             DataCopyPad(dstTensor, *copyUb_, params);
@@ -339,15 +349,25 @@ private:
         return DedicatedRoles() ? core : core % ActiveAivNum();
     }
 
-    __aicore__ inline bool HasFlag(uint64_t offset, Phase phase) const
+    __aicore__ inline uint64_t ProbeFlag(uint64_t offset) const
     {
         auto *flag = (__gm__ uint64_t *)((__gm__ uint8_t *)comm_.WindowIn(info_.epRankId) + offset);
+        // The word is written by the peer's RDMA engine, not by a local core.
+        // Drop this core's cached line first, the same way notify's Wait() does
+        // before polling a peer-written flag; otherwise a poll loop can keep
+        // reading the pre-arrival value forever.
+        cacheReadInvalidate((__gm__ uint8_t *)flag, sizeof(uint64_t));
         GlobalTensor<uint8_t> source;
         source.SetGlobalBuffer((__gm__ uint8_t *)flag);
         DataCopyPad(*copyUb_, source, DataCopyExtParams{1U, sizeof(uint64_t), 0U, 0U, 0U},
                     DataCopyPadExtParams<uint8_t>{false, 0U, 0U, 0U});
         SyncFunc<HardEvent::MTE2_S>();
-        return copyUb_->template ReinterpretCast<uint64_t>().GetValue(0) == ComposeFlag(epoch_, phase);
+        return copyUb_->template ReinterpretCast<uint64_t>().GetValue(0);
+    }
+
+    __aicore__ inline bool HasFlag(uint64_t offset, Phase phase) const
+    {
+        return ProbeFlag(offset) == ComposeFlag(epoch_, phase);
     }
 
     __aicore__ inline uint64_t SourcePipelineAddress(uint32_t sourceServer, uint32_t targetServer, uint32_t slot) const
@@ -365,25 +385,36 @@ private:
     {
         auto *local = (__gm__ uint64_t *)(localOut_ + offset);
         CopyPeerFlag(local, ComposeFlag(epoch_, phase));
+        // The ready-flag WQE sources this word from GM, not from the AIV cache;
+        // without the flush the NIC reads the previous invocation's value and
+        // the peer's HasFlag never matches.
+#ifndef __DAV_C310__
+        cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(local), sizeof(uint64_t));
+#endif
         auto *remote = (__gm__ uint64_t *)((__gm__ uint8_t *)comm_.WindowIn(rank) + offset);
         if (rank == info_.epRankId) {
             CopyPeerFlag(remote, ComposeFlag(epoch_, phase));
         } else {
             AscendC::PipeBarrier<PIPE_ALL>();
-            (void)comm_.PostReadyFlag((GM_ADDR)local, (GM_ADDR)remote, rank, *doorbellUb_, *headUb_, 0U);
+            const bool ok =
+                comm_.PostReadyFlag((GM_ADDR)local, (GM_ADDR)remote, rank, *doorbellUb_, *headUb_,
+                                    kCrossPostTimeoutCycles);
         }
     }
 
-    __aicore__ inline void WriteBatchRange(uint32_t rank, __gm__ uint8_t *dst, __gm__ uint8_t *src, uint32_t bytes)
+    __aicore__ inline bool WriteBatchRange(uint32_t rank, __gm__ uint8_t *dst, __gm__ uint8_t *src, uint32_t bytes)
     {
         if (bytes == 0U) {
-            return;
+            return true;
         }
         if (rank == info_.epRankId) {
             CopyPeerBytes(dst, src, bytes);
-        } else {
-            (void)comm_.PostRdmaSend(src, dst, rank, bytes, *doorbellUb_, *headUb_, 0U);
+            return true;
         }
+        // The result used to be dropped, so a rejected post (null AiRMA table,
+        // null endpoint) could not be told apart from a queued one.
+        const bool ok = comm_.PostRdmaSend(src, dst, rank, bytes, *doorbellUb_, *headUb_, kCrossPostTimeoutCycles);
+        return ok;
     }
 
     __aicore__ inline uint32_t PacketCount(uint32_t destinationServer) const
@@ -407,6 +438,13 @@ private:
         const uint64_t bytes = DispatchBatchPayloadBytes(packets, members, info_.recordStride);
         const uint64_t ingress = IngressOffset(destinationServer, true);
         if (bytes != 0U) {
+            // The AiRMA WQE sources the staged batch from GM, not from the AIV
+            // cache. Without an explicit flush the NIC can read the previous
+            // invocation's bytes for the member segment while the header (a
+            // separate, earlier write) still looks correct.
+#ifndef __DAV_C310__
+            cacheWriteThrough(batch, bytes);
+#endif
             auto *remote = (__gm__ uint8_t *)comm_.WindowIn(rank) + DispatchPayloadAddress(layout_, ingress);
             if (ChunkCount(packets) <= 1U) {
                 /* 单chunk，一次将数据全部写过去 */
@@ -502,7 +540,7 @@ private:
                 continue;
             }
             const uint32_t rank = server * info_.ranksPerServer + info_.rankInServer;
-            comm_.Drain(rank, 0U);
+            comm_.Drain(rank, kCrossPostTimeoutCycles);
         }
     }
 
@@ -523,8 +561,10 @@ private:
         const auto p = MakePlanLayout(info_.bs, info_.maxBs, info_.k, info_.moeExpertNum, info_.epWorldSize,
                                       info_.serverNum, info_.ranksPerServer, 1U, info_.maxBs);
         if (next == 0U) {
-            if (!HasFlag(DispatchReadyAddress(sourceServer, sourceServer_),
-                         Phase::DISPATCH_DATA_READY)) {  // 等待 DISPATCH_DATA_READY
+            const uint64_t readyOffset = DispatchReadyAddress(sourceServer, sourceServer_);
+            const uint64_t expectFlag = ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY);
+            const uint64_t seenFlag = ProbeFlag(readyOffset);
+            if (seenFlag != expectFlag) {  // 等待 DISPATCH_DATA_READY
                 return false;
             }
             const uint32_t sourceRank = sourceServer * info_.ranksPerServer + info_.rankInServer;
@@ -682,7 +722,12 @@ private:
         const uint32_t end = min(packets, begin + info_.dispatchChunkPackets);
         const uint32_t myBegin = begin + static_cast<uint64_t>(end - begin) * worker / workers;
         const uint32_t myEnd = begin + static_cast<uint64_t>(end - begin) * (worker + 1U) / workers;
-        const uint32_t proxyRank = sourceServer * info_.ranksPerServer + proxy;
+        // The payload of every source server is fanned into the same-node proxy
+        // rank of this server (sourceServer_ * ranksPerServer + proxy); only the
+        // metadata is copied across servers. Using sourceServer here resolves to
+        // a peer on the remote node, so the following LoadPeerBytes would be an
+        // MTE access to cross-device memory (507035).
+        const uint32_t proxyRank = sourceServer_ * info_.ranksPerServer + proxy;
         auto *proxyBatch = (__gm__ uint8_t *)comm_.WindowIn(proxyRank) + DispatchPayloadAddress(layout_, ingress);
         const uint32_t tokenOffset = AlignUp(packetOffset + packets * sizeof(DispatchPacketMeta));
         ConsumeMetadataLaneSlice(batch, packetOffset, memberOffset, proxyBatch, tokenOffset, sourceServer, proxy,
@@ -705,10 +750,12 @@ private:
                 const uint32_t recvCore =
                     DedicatedRoles() ? n + server : (n + server) % aivNum; /* 每个server一个接收核 */
                 if (aiv == sendCore) {
-                    done &= TrySendServer(server, state);  // 跨server发送
+                    const bool ok = TrySendServer(server, state);  // 跨server发送
+                    done &= ok;
                 }
                 if (aiv == recvCore) {
-                    done &= TryReceiveSource(server, state);  // 跨server接收
+                    const bool ok = TryReceiveSource(server, state);  // 跨server接收
+                    done &= ok;
                 }
             }
             for (uint32_t proxy = 0U; proxy < info_.ranksPerServer; ++proxy) {
@@ -718,7 +765,8 @@ private:
                         continue;
                     }
                     for (uint32_t source = 0U; source < n; ++source) {  // 组内每个核均处理
-                        done &= TryConsumeOwner(source, proxy, worker, workers, state);
+                        const bool ok = TryConsumeOwner(source, proxy, worker, workers, state);
+                        done &= ok;
                     }
                 }
             }
@@ -735,13 +783,22 @@ private:
         const uint64_t readyOffset = DispatchReadyAddress(sourceServer_, destinationServer);
         auto *localFlag = (__gm__ uint64_t *)(localOut_ + readyOffset);
         CopyPeerFlag(localFlag, ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY));
+        // Same as SendFlagToRank: the RDMA WQE reads the flag word from GM, so
+        // it must be written back before the doorbell is rung.
+#ifndef __DAV_C310__
+        cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(localFlag), sizeof(uint64_t));
+#endif
         auto *remoteFlag = (__gm__ uint64_t *)((__gm__ uint8_t *)comm_.WindowIn(dstRank) + readyOffset);
         if (destinationServer == sourceServer_) {
             CopyPeerFlag(remoteFlag, ComposeFlag(epoch_, Phase::DISPATCH_DATA_READY));
             return;
         } else {
+            const uint64_t localAddr = reinterpret_cast<uint64_t>(localFlag);
+            const uint64_t remoteAddr = reinterpret_cast<uint64_t>(remoteFlag);
             AscendC::PipeBarrier<PIPE_ALL>();
-            (void)comm_.PostReadyFlag((GM_ADDR)localFlag, (GM_ADDR)remoteFlag, dstRank, *doorbellUb_, *headUb_, 0U);
+            const bool ok =
+                comm_.PostReadyFlag((GM_ADDR)localFlag, (GM_ADDR)remoteFlag, dstRank, *doorbellUb_, *headUb_,
+                                    kCrossPostTimeoutCycles);
         }
     }
 
@@ -885,19 +942,26 @@ private:
     {
         for (uint32_t ordinal = packetBegin; ordinal < packetEnd; ++ordinal) {
             ConsumeMetadataPacket(metaBatch, packetMetaOffset, memberMetaOffset, proxyBatch, tokenRecordOffset,
-                                  ordinal);
+                                  remoteSourceServer, sourceRankInServer, ordinal);
         }
     }
 
     __aicore__ inline void ConsumeMetadataPacket(__gm__ uint8_t *metaBatch, uint32_t packetMetaOffset,
                                                  uint32_t memberMetaOffset, __gm__ uint8_t *proxyBatch,
-                                                 uint32_t tokenRecordOffset, uint32_t ordinal)
+                                                 uint32_t tokenRecordOffset, uint32_t remoteSourceServer,
+                                                 uint32_t sourceRankInServer, uint32_t ordinal)
     {
         LoadPeerBytes(metaBatch + packetMetaOffset + ordinal * sizeof(DispatchPacketMeta), sizeof(DispatchPacketMeta));
         auto packetWords = copyUb_->template ReinterpretCast<uint32_t>();
+        const uint32_t sourceToken = packetWords.GetValue(0);
         const uint32_t memberBegin = packetWords.GetValue(1);
         const uint32_t memberCount = packetWords.GetValue(2);
         if (memberCount == 0U) {  // 空 packet 直接跳过
+            return;
+        }
+        // 一个 token 对一个目标 server 最多贡献 k 个 member。超出说明元数据已被
+        // 破坏，继续解析会把 compactRows 写越界（vector core exception）。
+        if (memberCount > info_.k) {
             return;
         }
 
@@ -924,6 +988,13 @@ private:
                                                          uint32_t *compactRows)
     {
         uint32_t localMemberCount = 0U;
+        // Highest valid row of this rank's recv_ buffer: the last local expert's
+        // base plus the members stored for it. A member row at or above it would
+        // leave recv_ and fault the MTE3 write in CopyPacketPayloadToRows.
+        const uint32_t lastExpert = localExperts_ == 0U ? 0U : localExperts_ - 1U;
+        const uint32_t rowBound = static_cast<uint32_t>(plan_[header_->localExpertOffset + lastExpert] +
+                                                        plan_[header_->localExpertCountOffset + lastExpert]);
+        const uint32_t expertBegin = sourceServer_ * expertsPerServer_;
         for (uint32_t member = 0U; member < memberCount; ++member) {
             const uint32_t memberIndex = memberBegin + member;
             LoadPeerBytes(metaBatch + memberMetaOffset + memberIndex * sizeof(DispatchMemberMeta),
@@ -931,14 +1002,26 @@ private:
             auto memberWords = copyUb_->template ReinterpretCast<int32_t>();
             const int32_t expert = memberWords.GetValue(0);
             const int32_t expertRow = memberWords.GetValue(1);
-            const uint32_t ownerInServer = (static_cast<uint32_t>(expert) / localExperts_) % info_.ranksPerServer;
+            const uint32_t expertId = static_cast<uint32_t>(expert);
+            if (expertId < expertBegin || expertId >= expertBegin + expertsPerServer_) {
+                continue;
+            }
+            const uint32_t ownerInServer = (expertId / localExperts_) % info_.ranksPerServer;
             if (ownerInServer != info_.rankInServer) {  // 不是本 rank 的，跳过
                 continue;
             }
 
-            const uint32_t localExpert = static_cast<uint32_t>(expert) % localExperts_;
+            const uint32_t localExpert = expertId % localExperts_;
             const int32_t localOffset = plan_[header_->localExpertOffset + localExpert];
-            compactRows[localMemberCount] = static_cast<uint32_t>(localOffset + expertRow);
+            const uint32_t row = static_cast<uint32_t>(localOffset) + static_cast<uint32_t>(expertRow);
+            if (row >= rowBound) {
+                continue;
+            }
+            // compactRows/routeExperts 的上限都是 kMaxTopk，命中数再多也不能越界写。
+            if (localMemberCount >= kMaxTopk) {
+                break;
+            }
+            compactRows[localMemberCount] = row;
             ++localMemberCount;
         }
         return localMemberCount;
@@ -1010,6 +1093,7 @@ private:
     uint64_t epoch_{0};
     uint32_t sourceServer_{0};
     uint32_t localExperts_{0};
+    uint32_t expertsPerServer_{0};
 };
 }  // namespace
 
@@ -1021,29 +1105,37 @@ extern "C" __global__ __aicore__ void cam_moe_dispatch_normal_layered(GM_ADDR ro
 {
     REGISTER_TILING_DEFAULT(CamMoeDispatchNormalLayeredTilingData);
     TPipe pipe;
+    // Must match SetTilingKey(13000U) in cam_moe_dispatch_normal_layered_tiling.cc.
+    // Declaring the key here is what makes the op compiler emit the _13000
+    // funcEntry; without it only the default key-0 entry is generated.
+    if (TILING_KEY_IS(13000)) {
 #if (ORIG_DTYPE_X == DT_BF16 || ORIG_DTYPE_X == DT_FLOAT16)
-    GET_TILING_DATA_WITH_STRUCT(CamMoeDispatchNormalLayeredTilingData, data, tiling);
-    TBuf rdmaUb;
-    pipe.InitBuffer(rdmaUb, 32U);
-    TBuf copyUb;
-    pipe.InitBuffer(copyUb, kPeerCopyTileBytes);
+        GET_TILING_DATA_WITH_STRUCT(CamMoeDispatchNormalLayeredTilingData, data, tiling);
+        TBuf rdmaUb;
+        pipe.InitBuffer(rdmaUb, 64U);
+        TBuf copyUb;
+        pipe.InitBuffer(copyUb, kPeerCopyTileBytes);
 #ifdef __DAV_C310__
-    TBuf hcommUb;
-    pipe.InitBuffer(hcommUb, HCOMM_UB_BUF_SIZE);
+        TBuf hcommUb;
+        pipe.InitBuffer(hcommUb, HCOMM_UB_BUF_SIZE);
 #endif
-    auto doorbellUb = rdmaUb.GetWithOffset<uint64_t>(1U, 0U);
-    auto headUb = rdmaUb.GetWithOffset<uint32_t>(1U, 16U);
-    auto copyTensor = copyUb.Get<uint8_t>();
+        auto doorbellUb = rdmaUb.GetWithOffset<uint64_t>(1U, 0U);
+        // DataCopyPad 的 UB->GM 方向要求 UB 地址 32B 对齐。head 原来放在偏移 16，
+        // 和 doorbell 挤在同一个 32B 块里，PostRdmaSend 回写 head 时的 UB 地址未对齐，
+        // 会触发 vector core exception（507035）。notify 内核已按同样方式修正为 32。
+        auto headUb = rdmaUb.GetWithOffset<uint32_t>(1U, 32U);
+        auto copyTensor = copyUb.Get<uint8_t>();
 #ifdef __DAV_C310__
-    auto hcommTensor = hcommUb.Get<uint8_t>();
+        auto hcommTensor = hcommUb.Get<uint8_t>();
 #else
-    auto hcommTensor = copyTensor;
+        auto hcommTensor = copyTensor;
 #endif
-    CamMoeDispatchNormalLayered<DTYPE_X> op;
-    op.Init(roceContext, x, topkWeights, topkIdx, layeredPlan, recvX, recvTopkIdx, recvTopkWeights, workspace,
-            data.layered, doorbellUb, headUb, copyTensor, hcommTensor);
-    op.Process();
+        CamMoeDispatchNormalLayered<DTYPE_X> op;
+        op.Init(roceContext, x, topkWeights, topkIdx, layeredPlan, recvX, recvTopkIdx, recvTopkWeights, workspace,
+                data.layered, doorbellUb, headUb, copyTensor, hcommTensor);
+        op.Process();
 #endif
+    }
 }
 
 #endif  // DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION

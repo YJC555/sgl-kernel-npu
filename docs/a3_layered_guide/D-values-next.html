@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>05 · 常量推导、易误解点与后续操作</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.warn{border-left:3px solid var(--warn);background:#1f1b10;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#e8dcc0}
+.small{font-size:12.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续（本页）</a>
+  <h3>本页跳转</h3>
+  <a href="#anchor">05.1 配置锚点</a>
+  <a href="#layout">05.2 批次布局推导</a>
+  <a href="#fanout">05.3 扇出偏移</a>
+  <a href="#plan">05.4 plan 指针与 64 位偏移</a>
+  <a href="#misread">05.5 易误解点</a>
+  <a href="#next">05.6 后续操作</a>
+  <a href="#accept">05.7 验收判据</a>
+  <a href="#fallback">05.8 若仍未通过的排查</a>
+</nav>
+<main>
+<h1>05 · 常量推导、易误解点与后续操作</h1>
+<div class="sub">数值全部可回到 <code>cam_moe_dispatch_normal_layered.cpp</code> 的 <code>BuildBatchMeta</code> / <code>BuildDispatchRecord</code> / <code>SendMetadata</code> 与 <code>cam_moe_layered_plan.h</code> 的布局函数；日志数值来自本配置实测。</div>
+
+<h2 id="anchor">05.1 配置锚点</h2>
+<table>
+<tr><th style="width:200px">项</th><th>值</th><th>来源</th></tr>
+<tr><td>每轮 token / maxBs</td><td><code>bs = maxBs = 64</code></td><td><code>DEEPEP_NORMAL_LONG_SEQ_ROUND=1</code> × <code>PER_ROUND_TOKENS=64</code></td></tr>
+<tr><td>top-k</td><td><code>k = 8</code></td><td>测试输入</td></tr>
+<tr><td>hidden</td><td><code>h = 7168</code>，bf16（2 字节）</td><td>测试输入</td></tr>
+<tr><td>节点 / 每节点卡数</td><td><code>serverNum = 2</code>，<code>ranksPerServer = 16</code></td><td>EP world = 32</td></tr>
+<tr><td>AIV 核数</td><td><code>aivNum = 40</code></td><td><code>[ln] dx boot ... aiv=40</code></td></tr>
+<tr><td>每 chunk 包数</td><td><code>dispatchChunkPackets = 9</code></td><td>128KB / 14400 向下取整</td></tr>
+<tr><td>本 rank 号</td><td><code>rankInServer = epRankId % 16</code></td><td>proxy = 目标 server 的同号 rank</td></tr>
+</table>
+
+<h2 id="layout">05.2 一个 dispatch batch 的布局推导</h2>
+<pre>batch（写进本 rank WindowOut 的 dispatch 区）
+├── DispatchBatchMeta        32 B
+├── PacketMeta[packets]      每条 12 B（3×u32：sourceToken / memberBegin / memberCount）
+├── padding 到 32 B 对齐
+├── TokenRecord[packets]     每条 recordStride = 14400 B
+├── padding 到 64 B 对齐
+└── MemberMeta[members]      每条 12 B（3×u32：expertId / expertRow / topkSlot）</pre>
+<table>
+<tr><th style="width:230px">量</th><th>公式</th><th>本配置数值</th><th>说明</th></tr>
+<tr><td><code>recordStride</code></td><td><code>AlignUp64(h*2 + k*8)</code></td><td><code>AlignUp64(14336+64)=14400</code></td><td>x 本体 14336 B + k 组 (expertId,weightBits) 64 B；14400 本身是 64 的倍数</td></tr>
+<tr><td><code>tokenRecordOffset</code></td><td><code>AlignUp32(32 + packets*12)</code></td><td>64 包：<code>AlignUp32(32+768)=800</code></td><td>PacketMeta 12 B = 3 个 u32</td></tr>
+<tr><td><code>memberMetaOffset</code></td><td><code>AlignUp64(tokenRecordOffset + packets*recordStride)</code></td><td>64 包：<code>800 + 64*14400 = 922400</code></td><td>922400 已是 64 的倍数</td></tr>
+<tr><td>页大小（64 包 / 244 成员）</td><td><code>AlignUp64(memberMetaOffset + members*12)</code></td><td><code>922400+244*12=925328 → 925344</code></td><td>每页 64 B 对齐，避免相邻页共享 cache line</td></tr>
+<tr><td>页大小（63 包 / 251 成员）</td><td>同上</td><td><code>800+63*14400=908000</code>；<code>908000+251*12=911012 → 911040</code></td><td>实测 <code>nd</code> 值之一</td></tr>
+<tr><td>页大小（62 包 / 252 成员）</td><td>同上</td><td><code>800+62*14400=893600</code>；<code>893600+252*12=896624 → 896640</code></td><td>实测 <code>nd</code> 值之一</td></tr>
+</table>
+
+<div class="note">
+<b>为什么 recordStride 是 14400 而不是 14336？</b> 因为每条 token 记录除了 x（7168×2=14336 B），还要带 <code>k</code> 组路由信息（expertId + weight 的位模式，各 4 B）：<code>8×8=64</code>。14336+64=14400，刚好 64 B 对齐。对标仓把同样内容叫 <code>tokenStructLen_</code>（x + k 个 expert + weight + flag），语义一致、布局不同。
+</div>
+
+<h2 id="fanout">05.3 扇出头部偏移（为什么会出现 768 / 800）</h2>
+<table>
+<tr><th>场景</th><th>包数</th><th>头部偏移</th><th>推导</th></tr>
+<tr><td>发送端 batch / 64 包扇出</td><td>64</td><td><code>800</code></td><td><code>AlignUp32(32 + 64*12) = 800</code></td></tr>
+<tr><td>61 包扇出</td><td>61</td><td><code>768</code></td><td><code>AlignUp32(32 + 61*12=764) = 768</code></td></tr>
+<tr><td>62 包</td><td>62</td><td><code>776</code></td><td><code>AlignUp32(32+744=776)=776</code>（恰为 8 的倍数，再按 32 对齐仍是 776）</td></tr>
+</table>
+<p class="small">扇出时是按“该 owner 实际拥有的 packet 数”重算头部偏移，不是固定 800。日志里 <code>fchk w1=248/249/253/265</code>、<code>ohdr w1</code> 不同，正是因为不同 proxy 抓到的批次内容不同，属正常现象。</p>
+
+<h2 id="plan">05.4 plan 指针与 64 位偏移</h2>
+<table>
+<tr><th>形态</th><th>含义</th><th>证据</th></tr>
+<tr><td><code>header_ = (__gm__ PlanHeader*)layeredPlan</code></td><td>header 放在 plan 起始</td><td>dispatch Init 第 44 行</td></tr>
+<tr><td><code>plan_ = (__gm__ int32_t*)layeredPlan</code></td><td>后续按 int32 索引</td><td>同第 45 行</td></tr>
+<tr><td><code>plan_[base] | (plan_[base+1]&lt;&lt;32)</code></td><td>64 位偏移由两个 int32 拼成（低字在前）</td><td><code>BatchOffset</code> / <code>IngressOffset</code></td></tr>
+<tr><td><code>header_-&gt;packetCountOffset + dstServer</code></td><td>每 server 的包数</td><td><code>PacketCount</code></td></tr>
+<tr><td><code>header_-&gt;dispatchMemberCountOffset + dstServer</code></td><td>每 server 的成员数</td><td><code>SendMetadata</code></td></tr>
+<tr><td><code>header_-&gt;packetDescOffset</code> / <code>memberDescOffset</code></td><td>每 packet 的描述 / 每 member 的三元组</td><td><code>BuildDispatchRecord</code></td></tr>
+<tr><td><code>header_-&gt;localExpertCountOffset</code> / <code>localExpertOffsetOffset</code></td><td>每个本地专家的行数 / 行起始</td><td>owner 消费时用 <code>localExpertOffset[expert]+expertRow</code></td></tr>
+</table>
+<div class="warn">
+<b>理想情况下这些数据该怎么得到：</b><code>packetCount/dipatchMemberCount/packetDesc/memberDesc/localExpertOffset</code> 都应由 <b>notify kernel</b> 在每轮开始时写入 plan；dispatch 只读。若 <code>planv pc=0</code> 但实际应有包，说明 notify 的计划段没写成功或 plan 段偏移不一致——这属于“计划错误”，不是“传输错误”，不要先去查 RDMA。
+</div>
+
+<h2 id="misread">05.5 易误解点（逐条纠正）</h2>
+<table>
+<tr><th style="width:200px">说法</th><th>纠正</th><th>依据</th></tr>
+<tr><td>“notify 全链路改走 RDMA”</td><td>只有跨超节点的数据/标志是 RDMA write over RoCE；超节点内是窗口直写 / HCCS 本地拷贝；扇出也是本地拷贝</td><td><code>WriteBatchRange</code> 的 <code>rank==epRankId ? CopyPeerBytes : PostRdmaSend</code>；<code>CopyPeerFlag</code></td></tr>
+<tr><td>“bchk=0 表示发送失败”</td><td><code>bchk</code> 是每目标 server 的发送前校验；<code>d</code> 对应的 server 若无包（<code>packets=0</code>），校验和自然是 0，表示“无内容可发”，不是失败</td><td><code>SendMetadata</code> 的 <code>if (bytes != 0U)</code></td></tr>
+<tr><td>“header 正确就说明 RDMA 正常”</td><td>header 是较早、较小的写入，可能已落盘；member 大块若在 AIV 缓存未写回，WQE 从 GM 取到的是上一轮残留。<b>header 对、member 错</b>恰恰指向“发送源未 flush”</td><td>第 553–559 行注释：AiRMA WQE sources from GM, not AIV cache</td></tr>
+<tr><td>“日志里没有新探针 = 跑的是旧二进制”</td><td>每核 printf 环形缓冲很小，日志按 <code>[AIV Block N/40]</code> 升序输出，aiv0 的 <code>geom/planv/bchk</code> 可能落在被截掉的头部</td><td>代码第 15–19 行注释</td></tr>
+<tr><td>“rmem 和 fchk 必须一样”</td><td>两者检查的时刻与对象不同：<code>rmem</code> 是落地页，<code>fchk</code> 是扇出后 owner 侧。不相同不必然是错，但若 <code>rmem</code> 自身 <code>ms!=mx</code> 或与 <code>bchk</code> 不一致，则说明落地内容错</td><td><code>TryReceiveSource</code> / <code>FanoutMetadataForOwnerGroup</code> 探针</td></tr>
+<tr><td>“所有 rank 的 ohdr 应该一样”</td><td>各 proxy 卡处理各自的批次，<code>recvIngressBase=outboundBytes</code> 随载荷大小变化，<code>ohdr w1</code> 不同正常</td><td><code>IngressOffset</code> 按 server 计</td></tr>
+<tr><td>“251/252/244 个 member 是 bug”</td><td>不同目标 server 命中的 (token,expert) 数量本来就不同，页大小因此不同</td><td><code>dispatchMemberCount[dstServer]</code></td></tr>
+<tr><td>“combine 的 handle 可以跨轮复用”</td><td>handle 带 plan 视图与 magic；跨轮 plan 被覆盖，combine 会断言 topology/行数不符</td><td><code>internode_combine</code> 第 989–1011 行</td></tr>
+</table>
+
+<h2 id="next">05.6 后续操作（基于对标仓的下一步）</h2>
+<div class="note">
+本仓最后一次改动 <code>3cd5754</code> <b>尚未运行</b>。以下操作是“下一次运行”的完整清单；在运行前，任何“已修复”的表述都不成立。
+</div>
+<table>
+<tr><th>#</th><th>操作</th><th>命令 / 位置</th><th>目的</th></tr>
+<tr><td>1</td><td>同步两节点代码到 <code>3cd5754</code></td><td>两节点各自 <code>git log -1 --oneline</code> 确认</td><td>避免一边新一边旧</td></tr>
+<tr><td>2</td><td>全量重编</td><td><code>./scripts/rebuild_deepep.sh -c</code></td><td><code>-c</code> 清 build/output/build_out；脚本仍会清 <code>kernel_meta</code></td></tr>
+<tr><td>3</td><td>确认 .so 时间戳</td><td>看脚本末尾 “已更新 / so: ... 时间”</td><td>排除旧二进制</td></tr>
+<tr><td>4</td><td>先起从节点</td><td><code>RANK=1 ... ./scripts/run_a3_layered.sh</code></td><td>与现有脚本约定一致</td></tr>
+<tr><td>5</td><td>再起主节点</td><td><code>RANK=0 ... NUM_TOKENS=64 HCCL_BUFFSIZE=2048 ...</code></td><td>本轮建议仍用 64 token 小配置</td></tr>
+<tr><td>6</td><td>收日志</td><td><code>logs/a3-&lt;stamp&gt;-rankN.log</code> 与 <code>logs/last-trace.log</code></td><td>判读用</td></tr>
+<tr><td>7</td><td>若失败，先看 trap</td><td><code>grep -r 'MTE_ERR\|FIX_ERR\|aicore error\|trap' logs/cann | tail -20</code></td><td>区分“逻辑错”与“内核异常”</td></tr>
+<tr><td>8</td><td>再跑一次同配置</td><td>同命令</td><td>验证 <code>snap pre==post</code> 是否稳定（残留问题常表现为偶发）</td></tr>
+</table>
+
+<h3>与对标仓对照时可借鉴的三点</h3>
+<table>
+<tr><th>对标做法</th><th>本仓现状</th><th>可检查项</th></tr>
+<tr><td>token 先完整写入 <code>WindowOut</code>，<code>PipeBarrier</code> 后再逐 token <code>AIVRDMAPostSend</code></td><td><code>SendMetadata</code> 前已加 <code>cacheWriteThrough(batch, bytes)</code></td><td>flush 的字节数是否覆盖 <code>[0, memberOffset + members*12)</code>；是否包含 padding</td></tr>
+<tr><td>标志与 payload 分开发送，接收端只轮询一个 64 位字</td><td><code>PublishDispatchReady</code> 独立于 payload</td><td>flag 的 offset 是否与接收端 <code>HasFlag</code> 完全一致</td></tr>
+<tr><td>用 <code>magicVal_</code> 区分轮次</td><td><code>epoch/phase</code> 组合</td><td>epoch 是否每轮递增、旧 flag 是否被新一轮覆盖</td></tr>
+</table>
+
+<h2 id="accept">05.7 验收判据（<code>3cd5754</code> 是否有效）</h2>
+<table>
+<tr><th>#</th><th>判据</th><th>期望</th><th>不满足时的含义</th></tr>
+<tr><td>1</td><td>退出码 / trap</td><td>无 507035，无 <code>aicore error</code>、<code>MTE_ERR</code></td><td>修复未覆盖根因</td></tr>
+<tr><td>2</td><td><code>[ln] dx bchk</code> 的 <code>ms/mx</code></td><td>同批内 <code>ms == mx</code></td><td>发送 staging 本身不一致</td></tr>
+<tr><td>3</td><td><code>[ln] dx rmem</code> 的 <code>ms/mx</code></td><td><code>ms == mx</code>，且与同批 <code>bchk</code> 相等</td><td>落地页内容错（缓存未写回 / 目标地址错）</td></tr>
+<tr><td>4</td><td><code>[ln] dx snap</code></td><td><code>pre == post</code></td><td>消费期间页仍在变（复用过早）</td></tr>
+<tr><td>5</td><td><code>badmc / badexp / badrow</code></td><td>不出现</td><td>仍有非法 member 进入消费路径</td></tr>
+<tr><td>6</td><td><code>[ln] dx aaddr</code></td><td><code>wrap=0 ov=0 nd==pbd</code></td><td>页地址算术错</td></tr>
+<tr><td>7</td><td>正确性</td><td>每 rank <code>[correctness] passed</code>，combine <code>diff</code> 小于 bf16 阈值</td><td>数据仍错</td></tr>
+</table>
+
+<h2 id="fallback">05.8 若仍未通过的排查顺序</h2>
+<table>
+<tr><th>顺序</th><th>观察</th><th>结论</th><th>下一步</th></tr>
+<tr><td>1</td><td><code>bchk</code> 就 <code>ms!=mx</code></td><td>源 staging 写坏（Kernel 逻辑或越界）</td><td>缩到 <code>NUM_TOKENS=8</code>；查 <code>BuildDispatchRecord</code> 的 <code>memberBegin</code> 与 <code>packetDesc</code></td></tr>
+<tr><td>2</td><td><code>bchk</code> 正常、<code>rmem</code> 的 header 对但 member 错</td><td>发送源未完整 flush，或 WQE 目标偏移错</td><td>看 <code>saddr</code> 的 <code>b/r/ing/bytes</code>；确认 <code>cacheWriteThrough</code> 覆盖整段；对照 <code>qpa</code> 的 <code>dva</code> 与 <code>rkey/raddr</code></td></tr>
+<tr><td>3</td><td><code>rmem</code> 对、<code>fchk</code> 错</td><td>扇出偏移或 owner 分组错</td><td>查 <code>FanoutMetadataForOwnerGroup</code> 的 <code>memberMetaOffset</code> 重算</td></tr>
+<tr><td>4</td><td><code>fchk</code> 对、输出仍错</td><td>行号或 stride 错</td><td>查 <code>localExpertOffset</code>、<code>localExpertCount</code> 与 <code>recordStride</code></td></tr>
+<tr><td>5</td><td>全对但偶发</td><td>轮次间窗口复用竞争</td><td>检查 <code>REUSABLE</code> 双边 ACK 是否都置位；<code>DrainOutbound</code> 是否在退出前完成</td></tr>
+<tr><td>6</td><td>仍无解</td><td>需要与对标仓逐函数对齐</td><td>按 <a href="C-reference.html">01 页</a> 的 <code>SendDataToServer → CreateInnerReduceInfo → Win2Ipc → Ipc2Out</code> 顺序，逐段对照本仓 <code>SendMetadata → TryReceiveSource → FanoutMetadataForOwnerGroup → ConsumeMetadataPacket</code></td></tr>
+</table>
+
+<div class="warn">
+<b>最后强调：</b>本页所有“修复已提交”的描述仅指代码状态（<code>3cd5754</code>），不代表已在双机上验证通过。汇报与文档中统一使用“已提交，待运行验证”。
+</div>
+
+<p class="small">返回 <a href="B-pipeline.html">04 · 本仓全链路</a> ｜ <a href="C-reference.html">01 · 对标仓实现</a></p>
+</main>
+</div>
+</body>
+</html>

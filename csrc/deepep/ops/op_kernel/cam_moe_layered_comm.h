@@ -12,6 +12,15 @@
 
 namespace CamMoeLayered {
 
+using namespace AscendC;
+
+// 910_93 uses the same data plane as A5: tiling declares AlltoAll with
+// AIV_ENGINE and aclnn selects the MTE server, so HCCL builds the AIV engine
+// context and publishes the AiRMA QP/SQ/mem-key table in
+// HcclOpResParam::aiRMAInfo. Every non-local send is an RDMA write posted by
+// PostRdmaSend (WQE + doorbell); the peer window address only supplies the
+// remote virtual address written into the WQE, never a local copy target.
+
 template <AscendC::HardEvent event>
 __aicore__ inline void SyncFunc()
 {
@@ -29,7 +38,11 @@ public:
         rankId_ = rankId;
         (void)isHybridDeployment;
         context_ = (__gm__ HcclOpParam *)AscendC::GetHcclContext<AscendC::HCCL_GROUP_ID_0>();
-#ifndef __DAV_C310__  // A3 AiRMA transport
+#ifndef __DAV_C310__  // A3 AiRMA RDMA write transport
+        // aiRMAInfo is published by the AIV communication engine. When HCCL
+        // leaves it null (e.g. HcclEngineCtxGet(COMM_ENGINE_AIV) failed) every
+        // PostRdmaSend returns false and callers bail out, instead of the op
+        // silently falling back to a window copy.
         rdmaInfo_ = (__gm__ HcclAiRMAInfo *)context_->aiRMAInfo;
         (void)roceContext;
 #else  // A5 Hcomm transport
@@ -62,8 +75,13 @@ public:
     {
 #ifdef __DAV_C310__
         return (GM_ADDR)rdmaContext_->ipcBuffer[rank];
+#else
+        if (rank == rankId_) {
+            return (GM_ADDR)context_->localWindowsIn;
+        }
+        auto *relation = (__gm__ HcclRankRelationResV2 *)context_->remoteRes[rank].nextDevicePtr;
+        return relation == nullptr ? (GM_ADDR)nullptr : (GM_ADDR)relation->windowsIn;
 #endif
-        return GetBaseWindAddrByRankId(context_, rank, rankId_);
     }
     __aicore__ inline GM_ADDR WindowIn(uint32_t rank) const
     {
@@ -78,19 +96,38 @@ public:
             return (GM_ADDR)context_->localWindowsOut;
         }
         auto *relation = (__gm__ HcclRankRelationResV2 *)context_->remoteRes[rank].nextDevicePtr;
-        return (GM_ADDR)relation->windowsOut;
+        return relation == nullptr ? (GM_ADDR)nullptr : (GM_ADDR)relation->windowsOut;
 #endif
     }
+    __aicore__ inline uint64_t WinSizeBytes() const
+    {
+        return GetWinSize(context_);
+    }
+    // Debug helper: snapshot of a peer relation resource with a null guard, so a
+    // missing remote entry reports 0 instead of faulting on the dereference.
+    // windowIn is the remote virtual address that PostRdmaSend puts into the
+    // WQE (plus the lane offset), not a locally writable address.
+    __aicore__ inline void LoadPeerWindow(uint32_t rank, uint64_t &nextDevPtr, uint64_t &windowIn) const
+    {
+#ifndef __DAV_C310__
+        nextDevPtr = reinterpret_cast<uint64_t>(context_->remoteRes[rank].nextDevicePtr);
+        windowIn = 0U;
+        if (nextDevPtr != 0U) {
+            windowIn = ((__gm__ HcclRankRelationResV2 *)nextDevPtr)->windowsIn;
+        }
+#else
+        (void)rank;
+        nextDevPtr = 0U;
+        windowIn = 0U;
+#endif
+    }
+#ifdef __DAV_C310__
     __aicore__ inline AscendC::ChannelHandle GetChannel(uint32_t dstRank) const
     {
-#ifdef __DAV_C310__
         const uint32_t peerIndex = dstRank < rankId_ ? dstRank : dstRank - 1U;
         return static_cast<AscendC::ChannelHandle>(rdmaContext_->hcommHandle[peerIndex]);
-#else
-        (void)dstRank;
-        return 0U;
-#endif
     }
+#endif
 
     // Runtime initialization guarantees the WQE and memory ABI. Callers own
     // one destination rank/QP per AIV during the full submission phase.
@@ -99,6 +136,12 @@ public:
                                         AscendC::LocalTensor<uint32_t> &headUb, uint64_t timeoutCycles = 0U) const
     {
 #ifndef __DAV_C310__  // A3 AiRMA RDMA write
+        // A null table means HCCL never published the QP descriptor; a null
+        // endpoint means the peer window was not mapped (a WQE with remote
+        // address 0 would corrupt the peer instead of signalling the fault).
+        if (rdmaInfo_ == nullptr || src == nullptr || dst == nullptr) {
+            return false;
+        }
         auto qpNum = rdmaInfo_->qpNum;
         auto *qp = (__gm__ HcclAiRMAWQ *)(rdmaInfo_->sqPtr +
                                           static_cast<uint64_t>(dstRank) * qpNum * rdmaInfo_->sizeOfAiRMAWQ);
@@ -113,7 +156,9 @@ public:
             if (head - *tailAddr < qp->depth - 1U) {
                 break;
             }
-            if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) return false;
+            if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) {
+                return false;
+            }
             AscendC::GetSystemCycle();
         }
         auto *wqe = (__gm__ uint8_t *)(qp->bufAddr + qp->wqeSize * (head % qp->depth));
@@ -129,7 +174,7 @@ public:
             (__gm__ MemDetails1 *)(remoteMem->memDetailPtr +
                                    remoteMem->sizeOfMemDetails * static_cast<uint32_t>(HcclAiRMAMemType::REMOTE_INPUT));
         *(__gm__ uint32_t *)(wqe + 20U) = remoteKey->key;
-        *(__gm__ uint64_t *)(wqe + 24U) = static_cast<uint64_t>(dst);
+        *(__gm__ uint64_t *)(wqe + 24U) = reinterpret_cast<uint64_t>(dst);
         auto *sge = wqe + sizeof(hns_roce_rc_sq_wqe);
         *(__gm__ uint32_t *)(sge) = bytes;
         auto *localMem =
@@ -138,7 +183,7 @@ public:
             (__gm__ MemDetails1 *)(localMem->memDetailPtr +
                                    localMem->sizeOfMemDetails * static_cast<uint32_t>(HcclAiRMAMemType::LOCAL_OUTPUT));
         *(__gm__ uint32_t *)(sge + sizeof(uint32_t)) = localKey->key;
-        *(__gm__ uint64_t *)(sge + 2U * sizeof(uint32_t)) = static_cast<uint64_t>(src);
+        *(__gm__ uint64_t *)(sge + 2U * sizeof(uint32_t)) = reinterpret_cast<uint64_t>(src);
         cacheWriteThrough(wqe, sizeof(hns_roce_rc_sq_wqe) + sizeof(hns_roce_lite_wqe_data_seg));
         AscendC::PipeBarrier<PIPE_ALL>();
         ++head;
@@ -180,10 +225,188 @@ public:
         return PostRdmaSend(localFlag, remoteFlag, dstRank, sizeof(uint64_t), doorbellUb, headUb, timeoutCycles);
     }
 
+    // Debug helper: zero-dereference view of the AiRMA descriptor layout for
+    // dstRank. The base pointer is only dereferenced when it is non-null, so a
+    // missing transport context reports zeros instead of faulting.
+    __aicore__ inline void LoadQpDesc(uint32_t dstRank, uint64_t &infoPtr, uint32_t &qpNum, uint32_t &qpSize,
+                                      uint64_t &qpAddr) const
+    {
+#ifndef __DAV_C310__
+        infoPtr = reinterpret_cast<uint64_t>(rdmaInfo_);
+        qpNum = 0U;
+        qpSize = 0U;
+        qpAddr = 0U;
+        if (infoPtr != 0U) {
+            qpNum = rdmaInfo_->qpNum;
+            qpSize = rdmaInfo_->sizeOfAiRMAWQ;
+            qpAddr = reinterpret_cast<uint64_t>(rdmaInfo_->sqPtr) +
+                     static_cast<uint64_t>(dstRank) * static_cast<uint64_t>(qpNum) * static_cast<uint64_t>(qpSize);
+        }
+#else
+        (void)dstRank;
+        (void)infoPtr;
+        (void)qpNum;
+        (void)qpSize;
+        (void)qpAddr;
+#endif
+    }
+
+    // Debug helper: raw binding of the HCCL context that carries the AiRMA
+    // table, read without dereferencing a null context. The context is always
+    // HcclOpResParam on 910_93, even on the AICPU domain. The three fields
+    // separate the failure modes: ctx==0 means GetHcclContext returned nothing
+    // for HCCL_GROUP_ID_0, dim==0 or a wrong rank count means the context is not
+    // the expected struct, size==0 means the AiRMA section was never built, and
+    // size!=0 with info==0 means the table pointer was left unpublished.
+    __aicore__ inline void LoadContextDesc(uint64_t &ctx, uint32_t &dim, uint64_t &infoSize, uint64_t &info) const
+    {
+#ifndef __DAV_C310__
+        ctx = reinterpret_cast<uint64_t>(context_);
+        dim = 0U;
+        infoSize = 0U;
+        info = 0U;
+        if (ctx != 0U) {
+            dim = context_->rankSize;
+            infoSize = context_->sizeOfAiRMAInfo;
+            info = context_->aiRMAInfo;
+        }
+#else
+        (void)infoSize;
+        (void)info;
+        ctx = reinterpret_cast<uint64_t>(context_);
+        dim = ctx != 0U ? GetRankDim(context_) : 0U;
+#endif
+    }
+
+    // Debug helper: snapshot of the AiRMA SQ flow-control words for dstRank.
+    // head is the producer index this kernel maintains; tail is advanced by the
+    // transport when WQEs complete. A frozen tail is what turns the queue-space
+    // spin inside PostRdmaSend into a hang.
+    __aicore__ inline void LoadQpState(uint32_t dstRank, uint32_t &head, uint32_t &tail, uint32_t &depth) const
+    {
+#ifndef __DAV_C310__
+        head = 0U;
+        tail = 0U;
+        depth = 0U;
+        if (rdmaInfo_ == nullptr) {
+            return;
+        }
+        const uint32_t qpNum = rdmaInfo_->qpNum;
+        auto *qp = (__gm__ HcclAiRMAWQ *)(rdmaInfo_->sqPtr +
+                                          static_cast<uint64_t>(dstRank) * qpNum * rdmaInfo_->sizeOfAiRMAWQ);
+        auto *headAddr = (__gm__ uint32_t *)qp->headAddr;
+        auto *tailAddr = (__gm__ uint32_t *)qp->tailAddr;
+        cacheWriteThrough((__gm__ uint8_t *)headAddr, sizeof(uint64_t));
+        cacheWriteThrough((__gm__ uint8_t *)tailAddr, sizeof(uint64_t));
+        head = *headAddr;
+        tail = *tailAddr;
+        depth = qp->depth;
+#else
+        (void)dstRank;
+        head = 0U;
+        tail = 0U;
+        depth = 0U;
+#endif
+    }
+
+    // Debug helper: the remaining QP fields PostRdmaSend touches after the
+    // flow-control words. bufAddr is the WQE ring this core writes and dbAddr is
+    // the doorbell page, so either one being garbage traps the vector core
+    // before any log line gets a chance to run.
+    __aicore__ inline void LoadQpRing(uint32_t dstRank, uint64_t &bufAddr, uint32_t &wqeSize, uint32_t &wqn,
+                                      uint64_t &dbAddr, uint32_t &sl) const
+    {
+        bufAddr = 0U;
+        wqeSize = 0U;
+        wqn = 0U;
+        dbAddr = 0U;
+        sl = 0U;
+#ifndef __DAV_C310__
+        if (rdmaInfo_ == nullptr) {
+            return;
+        }
+        auto *qp = (__gm__ HcclAiRMAWQ *)(rdmaInfo_->sqPtr +
+                                          static_cast<uint64_t>(dstRank) * rdmaInfo_->qpNum * rdmaInfo_->sizeOfAiRMAWQ);
+        bufAddr = qp->bufAddr;
+        wqeSize = qp->wqeSize;
+        wqn = qp->wqn;
+        dbAddr = qp->dbAddr;
+        sl = qp->sl;
+#else
+        (void)dstRank;
+#endif
+    }
+
+    __aicore__ inline void LoadInfoRank(uint32_t &rankNum, uint32_t &curRank) const
+    {
+        rankNum = 0U;
+        curRank = 0U;
+#ifndef __DAV_C310__
+        if (rdmaInfo_ == nullptr) {
+            return;
+        }
+        rankNum = rdmaInfo_->rankNum;
+        curRank = rdmaInfo_->curRankId;
+#endif
+    }
+
+    // Debug helper: transport memory table entry that supplies rkey/lkey.
+    // Split from LoadMemKeys so a bogus memDetailPtr still reaches the log
+    // before the key dereference faults.
+    __aicore__ inline void LoadMemDesc(uint32_t dstRank, uint64_t &table, uint32_t &stride, uint32_t &maxNum,
+                                       uint64_t &detail) const
+    {
+        table = 0U;
+        stride = 0U;
+        maxNum = 0U;
+        detail = 0U;
+#ifndef __DAV_C310__
+        if (rdmaInfo_ == nullptr) {
+            return;
+        }
+        table = rdmaInfo_->memPtr;
+        stride = rdmaInfo_->sizeOfAiRMAMem;
+        if (table == 0U || stride == 0U) {
+            return;
+        }
+        auto *mem = (__gm__ HcclAiRMAMemInfo *)(table + static_cast<uint64_t>(dstRank) * stride);
+        maxNum = mem->memMaxNum;
+        detail = mem->memDetailPtr;
+#else
+        (void)dstRank;
+#endif
+    }
+
+    __aicore__ inline void LoadMemKeys(uint32_t dstRank, uint32_t &remoteKey, uint32_t &localKey) const
+    {
+        remoteKey = 0U;
+        localKey = 0U;
+#ifndef __DAV_C310__
+        uint64_t table = 0U;
+        uint64_t detail = 0U;
+        uint32_t stride = 0U;
+        uint32_t maxNum = 0U;
+        LoadMemDesc(dstRank, table, stride, maxNum, detail);
+        if (detail == 0U) {
+            return;
+        }
+        auto *mem = (__gm__ HcclAiRMAMemInfo *)(table + static_cast<uint64_t>(dstRank) * stride);
+        auto *remoteMem =
+            (__gm__ MemDetails1 *)(detail + mem->sizeOfMemDetails * static_cast<uint32_t>(HcclAiRMAMemType::REMOTE_INPUT));
+        auto *localMem =
+            (__gm__ MemDetails1 *)(detail + mem->sizeOfMemDetails * static_cast<uint32_t>(HcclAiRMAMemType::LOCAL_OUTPUT));
+        remoteKey = remoteMem->key;
+        localKey = localMem->key;
+#else
+        (void)dstRank;
+#endif
+    }
+
     __aicore__ inline bool Drain(uint32_t dstRank, uint64_t timeoutCycles) const
     {
         if (dstRank == rankId_) return true;
 #ifndef __DAV_C310__
+        if (rdmaInfo_ == nullptr) return false;
         const uint32_t qpNum = rdmaInfo_->qpNum;
         auto *qp = (__gm__ HcclAiRMAWQ *)(rdmaInfo_->sqPtr +
                                           static_cast<uint64_t>(dstRank) * qpNum * rdmaInfo_->sizeOfAiRMAWQ);
@@ -194,8 +417,14 @@ public:
         const uint64_t start = AscendC::GetSystemCycle();
         while (true) {
             cacheReadInvalidate((__gm__ uint8_t *)tail, sizeof(uint32_t));
-            if (*tail == submitted) return true;
-            if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) return false;
+            // The completion index only moves forward. Compare with a signed
+            // difference: a snapshot taken before the last post lands would
+            // otherwise wait for that exact value forever, even though the NIC
+            // already moved past it.
+            if (static_cast<int32_t>(*tail - submitted) >= 0) return true;
+            if (timeoutCycles != 0U && AscendC::GetSystemCycle() - start > timeoutCycles) {
+                return false;
+            }
         }
 #else
         (void)timeoutCycles;

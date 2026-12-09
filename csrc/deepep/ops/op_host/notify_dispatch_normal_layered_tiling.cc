@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string>
 #include "error_log.h"
@@ -16,6 +17,10 @@ constexpr uint32_t GROUP = 0, WORLD = 1, RANK = 2, RANKS = 3, EXPERTS = 4, SLOTS
 constexpr uint32_t MAX_WORLD = 384, MAX_SERVERS = 32, MAX_TOPK = 16;
 constexpr uint32_t MAX_PREFIX_EXPERTS = 1024;
 constexpr uint64_t WORKSPACE_BYTES = 16ULL * 1024ULL * 1024ULL;
+// MC2 (HCCL server type AICPU) needs the framework's system area at the head of
+// the workspace, the same reservation arch22 makes in SetA2RuntimeConfig. The
+// counter area of this op is appended right after it.
+constexpr uint64_t SYSTEM_NEED_WORKSPACE = 16ULL * 1024ULL * 1024ULL;
 constexpr uint64_t SHARED_WORK_UB_BYTES = 120ULL * 1024ULL;
 #ifdef __DAV_C310__
 constexpr uint64_t RDMA_UB_BYTES = 32ULL;
@@ -74,12 +79,37 @@ bool ValidPlanLayout(const CamMoeLayered::PlanLayout &p, uint64_t packetSlots, u
            p.packetDesc <= p.memberDesc && p.memberDesc <= p.sourceReturnBase && p.reverseMember <= p.total &&
            static_cast<uint64_t>(p.packetSlot) + packetSlots <= planElements;
 }
-void SetComm(NotifyDispatchNormalLayeredTilingData *d, const std::string &g)
+// Returns 0 only when both mc2 tiling blobs were produced. arch22 checks these
+// return values; an unchecked failure here leaves a half-filled tiling behind
+// and surfaces much later as an opaque HCCL resource-allocation error.
+int SetComm(NotifyDispatchNormalLayeredTilingData *d, const std::string &g, bool crossServer)
 {
-    AscendC::Mc2CcTilingConfig c(g, 8U, "AlltoAll=level0:fullmesh;level1:pairwise");
+    int init = 0;
+    int cc = 0;
+    // Layered (cross-server) runs use the hierarchical AlltoAll declaration,
+    // exactly like ops-transformer's A3 dispatcher (SetHcommCfg with
+    // "AlltoAll=level1:hierarchy" + AIV_ENGINE + MTE). HCCL builds the
+    // per-server QP/SQ/mem-key table (HcclOpResParam::aiRMAInfo) for this
+    // declaration; the flat fullmesh/pairwise form leaves it null. Single-server
+    // runs keep the flat form since there is no cross-server peer to reach.
+    const char *algConfig = crossServer ? "AlltoAll=level1:hierarchy"
+                                        : "AlltoAll=level0:fullmesh;level1:pairwise";
+#ifdef __DAV_C310__
+    // A5 (950): HCCL exposes the AIV communication engine, so the op keeps the
+    // AlltoAll declaration and never needs an AI-RMA QP table.
+    AscendC::Mc2CcTilingConfig c(g, 8U, algConfig);
     c.SetCommEngine(mc2tiling::AIV_ENGINE);
-    c.GetTiling(d->mc2InitTiling);
-    c.GetTiling(d->mc2CcTiling);
+#else
+    // A3 (910_93): declare AlltoAll with the AIV communication engine, same as
+    // the A5 branch. HCCL then builds the AIV engine context and publishes the
+    // AiRMA QP/SQ/mem-key table (HcclOpResParam::aiRMAInfo) the kernel posts
+    // RDMA WQEs through.
+    AscendC::Mc2CcTilingConfig c(g, 8U, algConfig);
+    c.SetCommEngine(mc2tiling::AIV_ENGINE);
+#endif
+    init = static_cast<int>(c.GetTiling(d->mc2InitTiling));
+    cc = static_cast<int>(c.GetTiling(d->mc2CcTiling));
+    return (init != 0 || cc != 0) ? -1 : 0;
 }
 }  // namespace
 namespace optiling {
@@ -232,7 +262,12 @@ static ge::graphStatus NotifyTiling(gert::TilingContext *c)
                         w.returnPartialBytes != returnPartialWindowBytes || w.stateLaneStride != stateLaneStride ||
                         w.requiredBytes < w.stateOffset || w.requiredBytes - w.stateOffset < stateWindowBytes ||
                         !CamMoeLayeredHost::ValidWindowCapacity(w, Mc2TilingUtils::GetMaxWindowSize()),
-                    OP_LOGE(n, "normal layered window layout or HCCL buffer capacity is invalid"), return GRAPH_FAILED);
+                    OP_LOGE(n,
+                            "normal layered window layout or HCCL buffer capacity is invalid "
+                            "(requiredBytes=%lu configuredBytes=%lu slots=%lu recordStride=%u partialStride=%u)",
+                            w.requiredBytes, Mc2TilingUtils::GetMaxWindowSize(),
+                            static_cast<unsigned long>(slots), l.recordStride, l.partialStride),
+                    return GRAPH_FAILED);
     l.activeWindowBytes = w.requiredBytes;
     l.windowRequiredBytes = w.requiredBytes;
     const uint64_t maxProxyRank = (serversU - 1U) * ranksU + (ranksU - 1U);
@@ -278,11 +313,12 @@ static ge::graphStatus NotifyTiling(gert::TilingContext *c)
     OP_TILING_CHECK(l.aivNum == 0U || !ws || !workspaceArithmetic || counterBytes > WORKSPACE_BYTES ||
                         l.totalUbSize < REQUIRED_NOTIFY_UB_BYTES,
                     OP_LOGE(n, "normal layered workspace or UB budget is invalid"), return GRAPH_FAILED);
-    ws[0] = CamMoeLayered::AlignUp64(counterBytes);
-    SetComm(d, std::string(g));
+    ws[0] = SYSTEM_NEED_WORKSPACE + CamMoeLayered::AlignUp64(counterBytes);
+    const int commTiling = SetComm(d, std::string(g), serversU > 1U);
     c->SetBlockDim(l.aivNum);
     c->SetScheduleMode(1);
     c->SetTilingKey(23U);
+    OP_TILING_CHECK(commTiling != 0, OP_LOGE(n, "mc2 cc tiling generation failed"), return GRAPH_FAILED);
     return GRAPH_SUCCESS;
 }
 struct NotifyCompileInfo {};

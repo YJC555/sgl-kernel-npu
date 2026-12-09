@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>A3 分层 · 按调用顺序的全链路与打点解读</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:250px;flex:0 0 250px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 90px;max-width:1220px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:36px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:22px 0 8px;color:#c9d3e3}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.warnbox{border-left:3px solid var(--warn);background:#221d10;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#e6dcc0}
+.small{font-size:12.5px;color:var(--muted)}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.nowrap{white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <a href="06-compare.html">06 · 实现对照</a>
+  <a href="07-call-trace.html">07 · 调用顺序与打点</a>
+  <h3>本页小节</h3>
+  <a href="#params">0 · 本次运行的输入</a>
+  <a href="#stageA">A · rebuild_deepep.sh</a>
+  <a href="#stageB">B · run_a3_layered.sh</a>
+  <a href="#stageC">C · run_test_internode_a3.sh</a>
+  <a href="#stageD">D · Python 测试进程</a>
+  <a href="#stageE">E · Python → C++</a>
+  <a href="#stageF">F · 三个算子</a>
+  <a href="#stageG">G · 结果与去向</a>
+  <a href="#traces">H · 打点总表</a>
+  <a href="#math">I · 打点里的计算</a>
+  <a href="#debug">J · 如何用打点定位</a>
+  <a href="#lookup">K · 函数速查</a>
+</nav>
+<main>
+
+<h1>按调用顺序：从一条命令到三个算子，再到每一行打点</h1>
+<div class="sub">本页只讲 A3（arch22 / 910_93）分层链路；行号以本地副本为准；分 <span class="tag t-ok">已证实</span> / <span class="tag t-inf">推断</span> / <span class="tag t-tbd">待验证</span> 三级。</div>
+
+<div class="card">
+<b>被追踪的命令（主节点）</b>
+<pre>./scripts/rebuild_deepep.sh &amp;&amp; \
+HCCL_SOCKET_IFNAME=enp196s0f0 RANK=0 RANK0_IP=61.47.19.68 NUM_TOKENS=64 \
+HCCL_BUFFSIZE=2048 HCCL_LOGIC_SUPERPOD_ID=1 HCCL_OP_EXPANSION_MODE=AIV \
+./scripts/run_a3_layered.sh</pre>
+<div class="small">从节点把 <code>RANK=0</code> 改为 <code>RANK=1</code>，先启动从节点；两节点必须用同一份代码与同一个 wheel。</div>
+</div>
+
+<div class="note">
+<b>怎么读本页</b><br>
+1) 阶段 A–C 是 shell 层，回答“进了什么文件、改了什么环境、日志去哪”；<br>
+2) 阶段 D–G 是进程内调用链，回答“调了什么函数、哪个算子、得到什么、给下一步什么”；<br>
+3) 阶段 H–J 是打点手册：每条打点的函数归属、<code>文件:行号</code>、字段含义与数值计算。<br>
+每个函数在表格里都标了所属算子：<b>N</b>=notify、<b>D</b>=dispatch、<b>C</b>=combine、<b>H</b>=host/脚本/Python。
+</div>
+
+<!-- ============================================================ -->
+<h2 id="params">0 · 本次运行的输入：先把所有数值定死</h2>
+
+<table>
+<tr><th style="width:230px">量</th><th style="width:150px">值</th><th>来源与推导</th></tr>
+<tr><td>bs（本轮 token 数）</td><td>64</td><td><code>NUM_TOKENS=64</code> → <code>run_a3_layered.sh</code> L32/L38 导出 <code>DEEPEP_NORMAL_LONG_SEQ_PER_ROUND_TOKENS=64</code>、<code>ROUND=1</code>；Python <code>--num-tokens 64</code></td></tr>
+<tr><td>maxBs（窗口槽位数）</td><td>64</td><td><code>round × per_round_tokens = 1 × 64</code>（<code>deep_ep.cpp</code> · <code>Buffer::internode_dispatch</code> · L777）</td></tr>
+<tr><td>hidden / k / experts</td><td>7168 / 8 / 256</td><td><code>test_internode_a3.py</code> argparse 默认值（L682、L685、L688）</td></tr>
+<tr><td>EP world</td><td>32</td><td><code>WORLD_SIZE=2</code>（节点数）× <code>--num-processes 16</code>（<code>run_test_internode_a3.sh</code> L33、L76）</td></tr>
+<tr><td>ranksPerServer / serverNum</td><td>16 / 2</td><td><code>DEEPEP_LAYERED_RANKS_PER_SERVER=16</code>（L50）→ <code>Buffer</code> 构造时 <code>num_nvl_ranks=16, num_rdma_ranks=2</code>（<code>deep_ep.cpp</code> L101-106）</td></tr>
+<tr><td>localExperts / expertsPerServer</td><td>8 / 128</td><td>256/32=8；8×16=128</td></tr>
+<tr><td>recordStride</td><td>14400 B</td><td><code>DispatchRecordStride(7168,8,2)</code> = AlignUp32(7168×2 + 8×8) = AlignUp32(14400)（<code>cam_moe_layered_plan.h</code> L302-305）</td></tr>
+<tr><td>tokenRecordOffset</td><td>800 B</td><td>AlignUp32(32 + maxBs×12) = AlignUp32(32+768)（<code>DispatchBatchMeta</code>=32B、<code>DispatchPacketMeta</code>=12B）</td></tr>
+<tr><td>memberMetaOffset</td><td>922400 B</td><td>AlignUp32(800 + 64×14400)</td></tr>
+<tr><td>单页 batch 预留（stride）</td><td>928544 B</td><td>AlignUp32(922400 + 64×8×12)（<code>cam_moe_layered_plan.h</code> L335-340）。这是<b>上限预留</b>；实际 <code>by</code> 随成员数变化，例如 244 个成员 = 922400+2928=925328 → 925344（05 页的 925344 即此口径）</td></tr>
+<tr><td>dispatchChunkPackets</td><td>9</td><td>⌊128KB / 14400⌋ = 9（L18、L287-292）</td></tr>
+<tr><td>dispatchMaxChunks</td><td>8</td><td>⌈64/9⌉ = 8（L293-297）</td></tr>
+<tr><td>combine chunkPackets</td><td>4</td><td>⌊131072 / 28672⌋（<code>partialStride</code>=AlignUp64(7168×4)=28672；<code>cam_moe_combine_normal_layered_tiling.cc</code> L264-266）</td></tr>
+<tr><td>AIV 核数</td><td>40</td><td><code>platform.GetCoreNumAiv()</code>（dispatch tiling L262）；<code>SetBlockDim(CalcTschBlockDim(40,0,40))</code> L281</td></tr>
+<tr><td>角色配额</td><td>2 发送 / 2 接收 / 36 owner</td><td>2×serverNum + ranksPerServer = 20 ≤ 40 → <code>DedicatedRoles()</code> 为真（dispatch kernel L465-468）</td></tr>
+<tr><td>HCCL window</td><td>2048 MB</td><td><code>HCCL_BUFFSIZE=2048</code>；仓库内无该变量的读取点，由 CANN/HCCL 消费 <span class="tag t-inf">推断</span></td></tr>
+</table>
+
+<h3>0.1 36 个 owner 核具体分到哪几个 block</h3>
+<pre>OwnerWorkerCount(proxy) = ceil((40 - 2*2 - proxy) / 16)      // L470-477
+OwnerWorkerCore(proxy, w) = 2*2 + proxy + w*16               // L479-483
+
+proxy 0 → 3 个：4, 20, 36        proxy 8  → 2 个：12, 28
+proxy 1 → 3 个：5, 21, 37        proxy 9  → 2 个：13, 29
+proxy 2 → 3 个：6, 22, 38        proxy 10 → 2 个：14, 30
+proxy 3 → 3 个：7, 23, 39        proxy 11 → 2 个：15, 31
+proxy 4 → 2 个：8, 24            proxy 12 → 2 个：16, 32
+proxy 5 → 2 个：9, 25            proxy 13 → 2 个：17, 33
+proxy 6 → 2 个：10, 26           proxy 14 → 2 个：18, 34
+proxy 7 → 2 个：11, 27           proxy 15 → 2 个：19, 35
+合计 4×3 + 12×2 = 36，与 40-4 吻合。</pre>
+<div class="small">发送核固定为 block 0、1（server 0、1）；接收核固定为 block 2、3（source 0、1）；其余 36 个核按上表做 owner。<span class="tag t-ok">已证实</span>（映射见 <code>RunPipeline</code> L952-965：<code>sendCore=server</code>、<code>recvCore=2+server</code>、owner 用 <code>OwnerWorkerCore(proxy,worker)</code>）</div>
+
+<!-- ============================================================ -->
+<h2 id="stageA">A · <code>rebuild_deepep.sh</code>：先保证跑的是新代码</h2>
+
+<table>
+<tr><th style="width:52px">步骤</th><th style="width:300px">动作</th><th style="width:230px">落到哪个文件 / 产物</th><th>为什么必须做 / 给下一步什么</th></tr>
+<tr><td>1</td><td>清 <code>kernel_meta</code>（L46-47）</td><td><code>csrc/deepep/**/kernel_meta</code></td><td>AscendC 按算子缓存已编译的 device 目标，改 <code>op_kernel/*.cpp</code> 后不失效会链接到旧 kernel。不清就等于“打点没生效”。</td></tr>
+<tr><td>2</td><td><code>bash build.sh -a deepep</code>（L53-54）</td><td><code>build/</code>、<code>csrc/deepep/ops/build_out/</code>、<code>output/*.whl</code></td><td>依次编译 op_host tiling、op_api（aclnn 包）、op_kernel（三个 <code>__global__</code> 入口）和 pybind 扩展。</td></tr>
+<tr><td>3</td><td>取最新 wheel（L56）</td><td><code>output/deep_ep-*.whl</code></td><td>下一步安装的就是本次编译产物。</td></tr>
+<tr><td>4</td><td><code>pip install --force-reinstall --no-deps</code>（L69）</td><td>site-packages</td><td>覆盖旧的 <code>deep_ep</code> 包；<code>--no-deps</code> 避免动 torch/torch_npu。</td></tr>
+<tr><td>5</td><td>建 <code>.so</code> 软链（L79）</td><td><code>site-packages/deep_ep_cpp*.so</code></td><td>pybind 扩展在包目录内，但 import 会在 site-packages 根找；缺链会 <code>ModuleNotFoundError</code>。</td></tr>
+<tr><td>6</td><td>校验 import 与时间戳（L82-98）</td><td>打印 <code>deep_ep.__file__</code> 与每个 so 的 mtime</td><td>确认第 4 步真的替换成功——这是“我明明改了却没生效”的第一道闸。</td></tr>
+</table>
+<div class="small">两个节点都要执行；只在一个节点重编会出现两端 ABI/常量不一致（tiling 结构体、plan 布局都按编译期常量算）。</div>
+
+<!-- ============================================================ -->
+<h2 id="stageB">B · <code>run_a3_layered.sh</code>：环境、日志汇聚、打点过滤</h2>
+
+<table>
+<tr><th style="width:52px">步骤</th><th style="width:330px">动作</th><th style="width:240px">位置</th><th>结果 / 对下一步的意义</th></tr>
+<tr><td>1</td><td><code>RANK0_IP</code> 默认 61.47.19.68</td><td>L20</td><td>给 <code>run_test_internode_a3.sh</code> 当 <code>MASTER_ADDR</code>。</td></tr>
+<tr><td>2</td><td><code>ASCEND_PROCESS_LOG_PATH=$WORKDIR/logs/cann</code></td><td>L23-24</td><td>device 侧 <code>printf</code>（kernel 打点）落到仓库内，便于 grep。</td></tr>
+<tr><td>3</td><td><code>ASCEND_GLOBAL_LOG_LEVEL=1</code></td><td>L27</td><td>kernel printf 由 INFO 级 device 日志承载；级别 &gt;1 会看不到打点。</td></tr>
+<tr><td>4</td><td><code>NUM_TOKENS=64</code>、<code>HCCL_BUFFSIZE=2048</code></td><td>L32-33</td><td>传成 Python <code>--num-tokens 64</code> 与 HCCL 窗口 2GB。</td></tr>
+<tr><td>5</td><td><code>ROUND=1</code>、<code>PER_ROUND_TOKENS=NUM_TOKENS</code>、<code>KEEP_LONG_SEQ_ENV=1</code></td><td>L37-39</td><td>决定 <code>maxBs=64</code>；窗口需求随 slots 缩小。若不设，<code>run_test_internode_a3.sh</code> 会 unset 这两个变量。</td></tr>
+<tr><td>6</td><td>启动子脚本并把完整输出写 <code>logs/a3-&lt;stamp&gt;-rank0.log</code></td><td>L59</td><td>未过滤的原始日志，含 <code>[ln-host]</code> 与 Python 行。</td></tr>
+<tr><td>7</td><td><code>tail -f | grep -E '\[ln\]|\[ln-host\]|...'</code></td><td>L64-65</td><td>终端只回显打点/错误；<b>没被 grep 到的行仍然在完整日志里</b>。</td></tr>
+<tr><td>8</td><td>汇总 <code>logs/last-trace.log</code></td><td>L76</td><td>从 CANN 日志目录 + 进程日志抓 <code>[ln]</code>，取最后 200 行——排障第一入口。</td></tr>
+</table>
+<div class="warnbox"><b>注意两个前缀不是一类东西：</b><code>[ln]</code> 是 device 侧 kernel printf（AIV 打点）；<code>[ln-host]</code> 是 host 侧 C++/tiling stderr。第 7 步的 grep 同时收两者；第 8 步只收 <code>[ln]</code>，所以 host 打点要看完整日志，不在 <code>last-trace.log</code> 里。</div>
+
+<!-- ============================================================ -->
+<h2 id="stageC">C · <code>run_test_internode_a3.sh</code>：把拓扑参数钉死</h2>
+
+<table>
+<tr><th style="width:280px">环境变量</th><th style="width:120px">值</th><th style="width:90px">位置</th><th>作用</th></tr>
+<tr><td><code>WORLD_SIZE</code></td><td>2</td><td>L33</td><td>节点数；<code>init_dist</code> 乘本地进程数得 32。</td></tr>
+<tr><td><code>HCCL_BUFFSIZE</code></td><td>2048</td><td>L39</td><td>HCCL 注册窗口大小（MB）。窗口不足时 HCCL 会断言 “The HCCL_BUFFSIZE is xxxMB”。</td></tr>
+<tr><td><code>HCCL_INTRA_PCIE_ENABLE</code></td><td>0</td><td>L42</td><td>关掉 A2 的 PCIe 分层。</td></tr>
+<tr><td><code>HCCL_INTRA_ROCE_ENABLE</code></td><td>1</td><td>L43</td><td>允许节点内/跨节点走 RoCE 组网。</td></tr>
+<tr><td><code>DEEPEp_BAREMETAL</code></td><td>1</td><td>L44</td><td>裸机模式：跳过 K8s ConfigMap 发现主节点（Python L729-731）。</td></tr>
+<tr><td><code>DEEPEP_LAYERED_RANKS_PER_SERVER</code></td><td>16</td><td>L50</td><td><b>触发分层的开关</b>：<code>Buffer</code> 构造据此把 <code>num_rdma_ranks</code> 设为 2。</td></tr>
+<tr><td><code>DEEPEP_LAYERED_PROTOCAL</code></td><td>roce</td><td>L51</td><td>选 RoCE 作为跨机承载（A3 生效；A5 才有 uboe 分支）。</td></tr>
+<tr><td><code>MASTER_ADDR</code></td><td>RANK0_IP</td><td>L63</td><td>rendezvous 地址。</td></tr>
+<tr><td><code>RANK</code></td><td>外部注入</td><td>L64-72</td><td>两节点各自 0/1；与 <code>WORLD_SIZE</code> 一起算全局 rank。</td></tr>
+</table>
+<div class="small">清理可能残留的长序列变量（L55-61）——否则 <code>maxBs</code> 与 <code>--num-tokens 64</code> 不匹配，<code>Buffer</code> 构造前的断言就会失败。</div>
+
+<!-- ============================================================ -->
+<h2 id="stageD">D · Python 测试进程：从 <code>init_dist</code> 到两个测试</h2>
+
+<table>
+<tr><th style="width:52px">步骤</th><th style="width:320px">调用</th><th style="width:220px">文件 · 行号</th><th>得到什么 / 给下一步什么</th></tr>
+<tr><td>1</td><td><code>enable_log_file(args.log_file)</code></td><td><code>test_internode_a3.py</code> L619、L93-99</td><td>stdout/stderr 同时进每进程日志；后面所有 rank 打印都可追。</td></tr>
+<tr><td>2</td><td><code>init_dist(local_rank, 16)</code></td><td>L624；<code>utils.py</code> L16</td><td>返回 <code>rank, num_ranks=32, group</code>；建立 torch.distributed 进程组和 HCCL 通信域。</td></tr>
+<tr><td>3</td><td>拓扑断言</td><td>L632-640</td><td>强制 16 卡/节点、2 节点；否则直接失败，避免“看起来在跑其实拓扑错”。</td></tr>
+<tr><td>4</td><td><code>deep_ep.Buffer(group, int(2e9), 0, low_latency_mode=False, num_qps_per_rank=1)</code></td><td>L649-651；<code>buffer.py</code> L29-42</td><td>进入 C++ <code>Buffer::Buffer</code>；构造完可用 <code>buffer.runtime.get_num_rdma_ranks()</code> 判断分层是否生效。<br><span class="small">参数语义：<code>2e9</code>=<code>num_nvl_bytes</code>、<code>0</code>=<code>num_rdma_bytes</code>；本链路窗口实际由 HCCL_BUFFSIZE 决定，仓库内只保存这两个值（<code>deep_ep.cpp</code> L76-77）<span class="tag t-ok">已证实</span></span></td></tr>
+<tr><td>5</td><td><code>test_main(...)</code></td><td>L661</td><td>此时 <code>is_layered = buffer.runtime.get_num_rdma_ranks() &gt; 1</code>（L119）；打印 <code>[config]</code> 行，含 routing=layered(HCCS→RoCE→HCCS)。</td></tr>
+<tr><td>6</td><td>构造 topk</td><td>L200-245</td><td>随机分数取 top-k → <code>topk_idx</code>；<code>topk_weights = ones × rank</code>（本测试用 rank 值当权重，便于反查来源）。</td></tr>
+<tr><td>7</td><td><code>buffer.get_dispatch_layout(topk_idx, 256)</code></td><td>L307、L315</td><td>走 <code>deep_ep.cpp</code> L202-270 的 <code>aclnnDispatchLayout</code>；与本地参考值逐项比对（L317-340）。</td></tr>
+<tr><td>8</td><td><code>buffer.dispatch(**dispatch_args)</code></td><td>L382（bench）、L391（首轮）、L463（correctness）</td><td>进入 Python 策略层 <code>normal_strategy.py</code> L76，在 L103 判 <code>get_num_rdma_ranks()&gt;1</code> → L112 <code>_internode_dispatch</code> → L312 <code>runtime.internode_dispatch</code>。</td></tr>
+<tr><td>9</td><td>校验 dispatch</td><td>L485</td><td>断言 <code>local_expert_token_list == recv_num_tokens_per_expert_list</code>：本卡按专家收到的行数必须等于发送端统计。</td></tr>
+<tr><td>10</td><td><code>buffer.combine(**combine_args)</code></td><td>L501</td><td>进入 <code>normal_strategy.py</code> L363 之后的分支 → C++ <code>internode_combine</code>。</td></tr>
+<tr><td>11</td><td>校验 combine</td><td>L515</td><td><code>assert diff &lt; get_diff_threshold("bf16")</code>：与“发送值×权重再求和”的参考结果比。</td></tr>
+<tr><td>12</td><td><code>test_tuning()</code></td><td>L521-593</td><td><code>bench_kineto</code> 按 kernel 名统计 <code>CamMoeDispatchNormalLayered</code>、<code>NotifyDispatchNormalLayered</code> 的 device 时间（L44-47、L561-562）。</td></tr>
+</table>
+
+<div class="note"><b>为什么 <code>topk_weights = rank</code> 这个细节重要：</b>combine 的参考表达式会把“来自 rank r 的 token”乘上 r。若 combine 的 partial 求和/回传错位，误差会表现为整数倍 rank 的偏差，比随机权重更容易定位是哪一跳串了。<span class="tag t-inf">推断（测试设计意图）</span></div>
+
+<!-- ============================================================ -->
+<h2 id="stageE">E · Python → C++：三个入口函数</h2>
+
+<pre>buffer.dispatch(...)                      python/deep_ep/deep_ep/strategies/normal_strategy.py L76
+  └─ is_layered? L103                      (runtime.get_num_rdma_ranks() &gt; 1)
+      └─ _internode_dispatch L254
+          └─ runtime.internode_dispatch L312
+              └─ deep_ep.cpp · Buffer::internode_dispatch  L772
+                  ├─ EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered, ...)   L805-807
+                  ├─ expert_total → recv_rows                                L809-811
+                  ├─ EXEC_NPU_CMD(aclnnCamMoeDispatchNormalLayered, ...)    L816-818
+                  └─ return DispatchHandle{plan, counts, marker, ...}        L832-843
+
+buffer.combine(...)
+  └─ deep_ep.cpp · Buffer::internode_combine L985
+      └─ EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, ...)                  L1030-1032</pre>
+
+<div class="small">
+<code>EXEC_NPU_CMD</code> 定义在 <code>csrc/deepep/pytorch_npu_helper.hpp</code> L553，实际下发是 L586 的 <code>opApiFunc(...)</code>；仓库内没有直接调用 <code>aclrtLaunchKernel</code>。<span class="tag t-ok">已证实</span>
+</div>
+
+<h3>E.1 <code>Buffer::Buffer</code> 在这一步定下的三件事</h3>
+<table>
+<tr><th style="width:250px">动作</th><th style="width:150px">位置</th><th>结果</th></tr>
+<tr><td>读 <code>DEEPEP_LAYERED_RANKS_PER_SERVER</code>，算 topology</td><td>L98-106</td><td><code>server_num=2、ranks_per_server=16、layered_mode=true</code></td></tr>
+<tr><td>A3 不走 A5 的 hcomm 上下文</td><td>L126-161</td><td><code>layered_context</code> 只是 1 元素 int32 占位（L792）；<span class="tag t-ok">已证实</span> 条件为 <code>soc_version == ASCEND950</code></td></tr>
+<tr><td>读长序列环境变量</td><td>L165-169</td><td><code>round=1、per_round_tokens=64</code> → 后续 <code>max_bs=64</code></td></tr>
+</table>
+<div class="warnbox"><b>常见误判：</b>A3 运行日志里<b>不会</b>出现 <code>cam_moe_layered_comm_context.cpp</code> 的 <code>[ln-host] enter/rankinfo/stage=window...</code>。那段 <code>LayeredCommContextManager::Create</code>（L356-444）只在 A5（910_95）执行。A3 的 QP/SQ/rkey 表由 HCCL 在算子下发时通过 <code>HcclOpResParam::aiRMAInfo</code> 发布，kernel 里用 <code>GetHcclContext</code> 取。</div>
+
+<!-- ============================================================ -->
+<h2 id="stageF">F · 三个算子：aclnn → tiling → kernel</h2>
+
+<h3>F.0 三个算子的固定映射</h3>
+<table>
+<tr><th style="width:90px">短名</th><th style="width:300px">算子（aclnn / op_host）</th><th style="width:110px">tiling key</th><th style="width:260px">kernel 入口</th><th>一句话职责</th></tr>
+<tr><td><b>N</b> notify</td><td><code>aclnnNotifyDispatchNormalLayered</code></td><td>23</td><td><code>notify_dispatch_normal_layered.cpp</code> L1455</td><td>只算“谁发给谁、发多少、每行落在哪”，不搬 token 数据。</td></tr>
+<tr><td><b>D</b> dispatch</td><td><code>aclnnCamMoeDispatchNormalLayered</code></td><td>13000</td><td><code>cam_moe_dispatch_normal_layered.cpp</code> L1425</td><td>按 notify 的计划搬 token：本机 HCCS 直写 + 跨机 RoCE 写 + owner 按专家落行。</td></tr>
+<tr><td><b>C</b> combine</td><td><code>aclnnCamMoeCombineNormalLayered</code></td><td>13000</td><td><code>cam_moe_combine_normal_layered.cpp</code> L713</td><td>把专家输出按 token 汇总回源：partial 回传 + 跨 server 求和。</td></tr>
+</table>
+
+<h3>F.1 notify：aclnn 包装</h3>
+<table>
+<tr><th style="width:300px">动作</th><th style="width:260px">位置</th><th>结果</th></tr>
+<tr><td>GetWorkspaceSize 转发 inner</td><td><code>aclnn_notify_dispatch_normal_layered.cpp</code> L14-28</td><td>算出 workspace；打印 <code>[ln-host] aclnn notify ws enter</code> / <code>... ret= size=</code></td></tr>
+<tr><td>执行前设 server type = MTE</td><td>L30-48</td><td>两种芯片都取 <code>NNOPBASE_HCCL_SERVER_TYPE_MTE</code>；A3 分支注释写明“AIV_ENGINE 不会拉起 AICPU”</td></tr>
+<tr><td>调用 inner</td><td>L52</td><td>触发 op_host tiling → kernel launch</td></tr>
+</table>
+
+<h3>F.2 notify tiling：常量与 blockDim</h3>
+<table>
+<tr><th style="width:300px">动作</th><th style="width:220px">位置</th><th>结果</th></tr>
+<tr><td>校验拓扑/形状</td><td><code>notify_dispatch_normal_layered_tiling.cc</code> L119-144</td><td><code>[ln-host] tp 0 tiling enter</code>、<code>tp 1 inputs ok world/rank/ranks/ex/slots/h</code></td></tr>
+<tr><td>计算 plan 各段大小</td><td>L145-320</td><td><code>prefixBytes</code>、packet/member/expert 前缀区；workspace=16MB（L19）</td></tr>
+<tr><td>MC2 通信 tiling</td><td>L317-325；<code>[ln-host] mc2 tiling init=%d cc=%d</code> L114</td><td>声明 <code>AlltoAll=level1:hierarchy</code> + <code>AIV_ENGINE</code></td></tr>
+<tr><td><code>SetTilingKey(23)</code></td><td>L328</td><td>决定 kernel 里 <code>TILING_KEY_IS(23)</code> 分支被编译/进入</td></tr>
+</table>
+
+<h3>F.3 notify kernel：Init 与 14 个 stage</h3>
+<div class="small"><b>N</b> <code>Init</code>（L179-287）取通信上下文、初始化 plan 头、记录 UB scratch 布局；然后 <code>Process</code>（L289-318）严格按下面顺序跑，每个 stage 前有 <code>StageBoundary(n)</code>（AIV0 打印 <code>[ln] stage n</code> 并 <code>SyncAll</code>）。</div>
+<table>
+<tr><th style="width:52px">stage</th><th style="width:300px">函数（N）</th><th style="width:330px">做什么</th><th>产出 / 给下一步</th></tr>
+<tr><td>1</td><td><code>Cleanup</code> L415</td><td>清 plan 普通元数据与各 AIV 私有计数片</td><td>干净起点</td></tr>
+<tr><td>2</td><td><code>InitPlanHeader</code> L516</td><td>写 magic/version/world/rank/bs/k/h 等</td><td>combine 端据此校验 plan ABI</td></tr>
+<tr><td>3</td><td><code>BuildLocalRoutePlanParallel</code> L560</td><td>按 topk_idx 建 packet/member 描述与本 AIV 计数</td><td>packetDesc/memberDesc/packetSlot</td></tr>
+<tr><td>4</td><td><code>ReduceLocalCounts</code> L648</td><td>40 个 AIV 的计数前缀和</td><td>packetCount/memberCount/expertCount</td></tr>
+<tr><td>5</td><td><code>PlanOutboundPayloads</code> L744</td><td>算每个目标 server 的偏移与字节数</td><td><code>outboundBase/outboundBytes</code>，dispatch 的 BatchOffset 直接读</td></tr>
+<tr><td>6</td><td><code>PublishCountControls</code> L841</td><td>把本 rank 的计数控制面写到同号 proxy</td><td>对端知道要收多少</td></tr>
+<tr><td>7</td><td><code>AggregateServerCounts</code> L993</td><td>合并 server 内各 rank 的计数</td><td>server 级总数</td></tr>
+<tr><td>8</td><td><code>ApplyProxyAggregatesToOwner</code> L1065</td><td>按专家重排，算 <code>localExpertOffset/Count</code> 与 <code>recv_</code></td><td><b>每行落哪个位置</b>在此定死</td></tr>
+<tr><td>9</td><td><code>FanoutBaseAckSlicesToProxies</code> L1124</td><td>把行基址切片发给本机各 proxy</td><td>proxy 得到本 server 的行号</td></tr>
+<tr><td>10</td><td><code>WaitAllBaseAckSlices</code> L1148</td><td>等本机所有 rank 收齐</td><td>一致性</td></tr>
+<tr><td>11</td><td><code>AssembleBaseAcksAtProxies</code> L1161</td><td>inbuffer → outbuffer 组装</td><td>可跨机回的 ack 包</td></tr>
+<tr><td>12</td><td><code>PublishBaseAcksFromProxies</code> L1242</td><td>直接 RDMA 把行基址回给源 server</td><td>源端可回填 member 行号</td></tr>
+<tr><td>13</td><td><code>ApplyAllReturnedRowBases</code> L1299</td><td>回填每个 member 的 <code>expertRow</code></td><td><b>dispatch 读到的 plan 完成</b></td></tr>
+<tr><td>14</td><td>结束标记</td><td>整个接收计划完成</td><td>dispatch 启动</td></tr>
+</table>
+<div class="note"><b>谁在等谁：</b>notify 返回后 host 立即读 <code>expert_total</code> 分配 <code>recv_x</code>（<code>deep_ep.cpp</code> L809-815），然后才下发 dispatch。dispatch 的 owner 核依赖 <b>stage 13 回填的 expertRow</b>；若 stage 13 没完成或回填错，owner 会把 token 写到错误行，表现为 combine 数值全错或 <code>badrow</code>。</div>
+
+<h3>F.4 dispatch kernel：Init → 4 段 → 三流水线</h3>
+<table>
+<tr><th style="width:250px">函数（D）</th><th style="width:200px">位置</th><th>作用</th></tr>
+<tr><td><code>Init</code></td><td>L38-70</td><td>绑定 GM 指针、算 layout、<code>comm_.Init</code> 取 <code>aiRMAInfo</code>、记录 epoch；<code>localOut_ = WindowOut(epRankId)</code></td></tr>
+<tr><td><code>Process</code></td><td>L72-89</td><td>BuildBatchMeta → BuildRecordsParallel → InitPipelineScratch → RunPipeline → DrainOutbound（4 个 SyncAll 分段，对应 <code>s1..s4</code>）</td></tr>
+<tr><td><code>BuildBatchMeta</code></td><td>L335</td><td>给每个目标 server 的 batch 写 32B 头 + 空 packetMeta</td></tr>
+<tr><td><code>BuildRecordsParallel</code></td><td>L363-453</td><td>按 packet 填 tokenRecord 与 memberMeta；把本地 token 复制进 staging</td></tr>
+<tr><td><code>InitPipelineScratch</code></td><td>L455-463</td><td>清本核的流水线计数/指针，进入三流水线前的准备</td></tr>
+<tr><td><code>RunPipeline</code></td><td>L943-978</td><td>同一时间片内：发送核跑 <code>TrySendServer</code>、接收核跑 <code>TryReceiveSource</code>、owner 核跑 <code>TryConsumeOwner</code>，flag 驱动、非串行</td></tr>
+<tr><td><code>TrySendServer</code></td><td>L603-681</td><td>按 chunk 推进发送；单 chunk 一次写完整 batch，多 chunk 分三段写</td></tr>
+<tr><td><code>TryReceiveSource</code></td><td>L683-842</td><td>等 DATA_READY → 读 ingress 头 → fanout 元数据给本机 16 个 owner 组 → 按 chunk 持久化反查项</td></tr>
+<tr><td><code>TryConsumeOwner</code></td><td>L844-941</td><td>等 METADATA_READY/CHUNK_READY → 只从<b>本机 proxy 窗口</b>读 tokenRecord → 拆成本 rank 专家行</td></tr>
+<tr><td><code>CollectLocalPacketMembers</code></td><td>L1286-1344</td><td>过滤：专家必须属于源 server；owner 必须是本 rank；行号必须 &lt; rowBound；最多 k 个</td></tr>
+<tr><td><code>ConsumeMetadataPacket</code></td><td>L1237-1284</td><td>真正写 <code>recv_x / recv_topk_idx / recv_topk_weights</code></td></tr>
+<tr><td><code>DrainOutbound</code></td><td>L659-671</td><td>发送核对每个目标 server 调 <code>comm_.Drain(rank, 0)</code> 排水，确认已提交 WQE 完成后再退出</td></tr>
+</table>
+
+<h3>F.5 combine kernel：c1–c7</h3>
+<table>
+<tr><th style="width:52px">标记</th><th style="width:300px">函数（C）</th><th style="width:140px">位置</th><th>作用</th></tr>
+<tr><td>boot</td><td><code>Init</code></td><td>L36-73</td><td>算 combine layout、取窗口、记 epoch</td></tr>
+<tr><td>c1</td><td><code>StageOwnerRowsAndBases</code></td><td>L196</td><td>把本卡专家输出搬进通信窗口，构造专家偏移</td></tr>
+<tr><td>c2</td><td><code>FanoutExpertBases</code></td><td>L231</td><td>专家偏移广播给本机其他 rank</td></tr>
+<tr><td>c3</td><td>全卡 barrier</td><td>L83-90</td><td>OwnerReady / ServerReady 两级握手</td></tr>
+<tr><td>c4</td><td><code>RunPartialPipeline</code></td><td>L588</td><td>按 chunk 把 partial 发往目标 server</td></tr>
+<tr><td>c5</td><td><code>WaitSourcePartials</code></td><td>L614</td><td>等所有 server 的 partial 到齐</td></tr>
+<tr><td>c6</td><td><code>FinalizeOutput</code></td><td>L621-659</td><td>按 token 把该 token 在各 target server 的 partial 相加（L647），cast 回 bf16 写 <code>xOut</code>（L651-656）</td></tr>
+<tr><td>c7</td><td><code>PublishSourceConsumed</code>/<code>WaitConsumed</code>/<code>DrainOutbound</code></td><td>L661-666 等</td><td>释放窗口，允许下一轮复用</td></tr>
+</table>
+<div class="small">combine 的求和是“对每个源 token、遍历它的 target server partial 做 <code>Add</code>”（L629-648），不是矩阵乘；权重已在 dispatch/计算阶段乘进 partial。<span class="tag t-ok">已证实</span></div>
+
+<!-- ============================================================ -->
+<h2 id="stageG">G · 每个算子交出什么、后续谁用</h2>
+
+<table>
+<tr><th style="width:90px">算子</th><th style="width:290px">输出</th><th style="width:260px">定义位置</th><th>后续用途</th></tr>
+<tr><td><b>N</b></td><td><code>recv_tokens_per_expert_i32</code>（每本地专家对齐后的行数）</td><td>kernel stage 8 写；host L797、L820-825</td><td>Python 侧 <code>recv_num_tokens_per_expert_list</code> 校验（L485）；combine 的 <code>countOuter</code> 行数校验（<code>deep_ep.cpp</code> L1002-1010）</td></tr>
+<tr><td><b>N</b></td><td><code>plan</code>（int32 大缓冲）</td><td>L798</td><td>dispatch 的输入；同时被当作 combine 的 <code>send_head</code></td></tr>
+<tr><td><b>N</b></td><td><code>expert_total</code>（总接收行数）</td><td>L799、L809</td><td>决定 <code>recv_rows = max(total,1)</code>，进而分配 <code>recv_x</code>（L811-815）</td></tr>
+<tr><td><b>D</b></td><td><code>recv_x</code></td><td>L813</td><td>按专家紧凑排列的 token 数据，行号来自 plan 的 <code>localExpertOffset</code></td></tr>
+<tr><td><b>D</b></td><td><code>recv_topk_idx_i32 / recv_topk_weights</code></td><td>L814-815</td><td>每个接收行对应的源 token 的 top-k 专家与权重；owner 从 tokenRecord 拷入</td></tr>
+<tr><td><b>D</b></td><td><code>DispatchHandle</code>（含 <code>plan</code>、<code>plan.narrow(count/offset)</code>、marker <code>"LHDL"</code>）</td><td>L826-843</td><td>combine 用它校验“这是分层 dispatch 的 handle”（L986-999），并取回两侧专家计数</td></tr>
+<tr><td><b>C</b></td><td><code>combined_x</code>（<code>[bs, hidden]</code>）</td><td>L1026、L1030-1032</td><td>测试与参考值比 diff（L515）</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="traces">H · 打点总表</h2>
+
+<div class="note">
+<b>三类打点，前缀不同，落点不同：</b><br>
+· <code>[ln-host]</code>：host 侧 C++/tiling 的 <code>stderr</code>（aclnn 包装、tiling、deep_ep.cpp 的 launch 标记）。<br>
+· <code>[ln] ...</code>：device 侧 kernel <code>printf</code>，落在 <code>logs/cann</code>（<code>ASCEND_GLOBAL_LOG_LEVEL=1</code>）。<br>
+· <code>[ln] tp P aiv A v D</code>：notify 的细粒度语句标记，<b>P = stage×100 + step</b>，只由前 16 个 AIV 打印（<code>DEEPEP_LAYERED_DEBUG_AIVS=16</code>，L62-65）。
+</div>
+
+<h3>H.1 host 侧（<code>[ln-host]</code>）</h3>
+<table>
+<tr><th style="width:330px">日志模式</th><th style="width:70px">归属</th><th style="width:300px">位置</th><th>字段与含义</th></tr>
+<tr><td><code>launch notify rank=%lld epoch=%lld ctx=%p</code></td><td><b>H</b></td><td><code>deep_ep.cpp</code> L803-804</td><td>算子是否真的下发；<code>epoch</code> 是 <code>++layered_epoch</code>（L800），用于区分轮次；<code>ctx</code> 是占位 tensor 地址</td></tr>
+<tr><td><code>aclnn notify ws enter</code></td><td><b>H</b></td><td><code>aclnn_notify_...cpp</code> L20</td><td>进入 GetWorkspaceSize</td></tr>
+<tr><td><code>aclnn notify ws ret=%d size=%llu</code></td><td><b>H</b></td><td>L25-26</td><td>workspace 计算成功与否；<code>size</code> 为返回的字节数</td></tr>
+<tr><td><code>aclnn notify exec soc=%d hook=%d server=%d</code></td><td><b>H</b></td><td>L43-44</td><td><code>hook</code>=1 表示 <code>NnopbaseSetHcclServerType</code> 可用；<code>server</code>=1 表示 MTE</td></tr>
+<tr><td><code>tp 4 pre-inner ws=%llu exec=%llx</code></td><td><b>H</b></td><td>L49-51</td><td>进入 inner 前的 workspace 与 executor 地址</td></tr>
+<tr><td><code>tp 5 post-inner ret=%d</code></td><td><b>H</b></td><td>L53</td><td>inner 下发返回值；非 0 即 launch 层失败</td></tr>
+<tr><td><code>tp 0 tiling enter</code> / <code>tp 1 inputs ok ...</code></td><td><b>H</b></td><td>notify tiling L122 / L142-144</td><td>tiling 是否被调用、入参是否通过校验（world/rank/ranks/ex/slots/h）</td></tr>
+<tr><td><code>mc2 tiling init=%d cc=%d</code></td><td><b>H</b></td><td>notify tiling L114</td><td>MC2 两段 tiling 是否非空；都为 0 才返回成功（L115）</td></tr>
+<tr><td><code>dispatch-layered mc2 opType=8 alg=%s engine=aiv</code></td><td><b>H</b></td><td>dispatch tiling L75</td><td><code>alg</code> 跨机时必为 <code>AlltoAll=level1:hierarchy</code>；否则分层不成立</td></tr>
+<tr><td><code>combine-layered mc2 opType=8 alg=%s engine=aiv</code></td><td><b>H</b></td><td>combine tiling L77</td><td>同上</td></tr>
+</table>
+<div class="small">dispatch / combine 的 aclnn 包装文件里没有 <code>[ln-host]</code> 打印（<code>aclnn_cam_moe_dispatch_normal_layered.cpp</code>、<code>aclnn_cam_moe_combine_normal_layered.cpp</code> 全文只有 GetWorkspaceSize 与 SetHcclServerType）。因此看不到 “dispatch ws enter” 是正常的。<span class="tag t-ok">已证实</span></div>
+
+<h3>H.2 notify kernel 打点（<b>N</b>）</h3>
+<table>
+<tr><th style="width:360px">日志模式</th><th style="width:280px">函数 · 行号</th><th>含义 / 计算</th></tr>
+<tr><td><code>[ln] boot notify_dispatch_normal_layered</code></td><td>kernel 入口 L1474</td><td>证明 kernel printf 通路本身可用（与 tiling 数据无关）</td></tr>
+<tr><td><code>[ln] tiling key 23 entered</code></td><td>L1485</td><td><code>TILING_KEY_IS(23)</code> 命中；不出现说明 tiling key 不匹配或 kernel 没起</td></tr>
+<tr><td><code>[ln] t23 data ok rank=%u world=%u aiv=%u</code></td><td>L1493</td><td>tiling 结构体读回成功；三个值应与本次 32/40 一致</td></tr>
+<tr><td><code>[ln] t23 pre-init / post-init / post-process / done</code></td><td>L1530 / L1540 / L1555 / L1562</td><td>Init 与 Process 的边界；缺失处即卡点</td></tr>
+<tr><td><code>[ln] stage %u</code></td><td><code>StageBoundary</code> L141-152，调用点 L291-317</td><td>1–14；<b>最后一条 <code>stage n</code> 表示 1..n-1 已完成、正在进入/卡在 stage n</b>（第 14 条只是结束 barrier）</td></tr>
+<tr><td><code>[ln] tp %u aiv %u v %u</code></td><td><code>TracePoint</code> L162-177</td><td>stage 内部语句级标记；P=stage×100+step，v=该语句的循环变量（token/rank/proxy 等）</td></tr>
+<tr><td><code>[ln] init rank=%u/%u inSrv=%u srv=%u rps=%u ex=%u</code></td><td><code>Init</code> L222</td><td>rank/world、server 内序号、server 数、每 server rank 数、专家数</td></tr>
+<tr><td><code>[ln] init aiv=%u bs=%u maxBs=%u slots=%u k=%u h=%u</code></td><td>L224</td><td>本次应为 aiv=40、bs=64、maxBs=64、slots=64、k=8、h=7168</td></tr>
+<tr><td><code>[ln] init gm roce=%x topk=%x recv=%x plan=%x</code> / <code>init gm total=%x ws=%x planElems=%u rnd=%u</code></td><td>L228 / L233</td><td>四个 GM 指针与 workspace、plan 元素数、round；用来判断“指针被换/plan 太小”</td></tr>
+<tr><td><code>[ln] init off cnt=%u mcnt=%u slot=%u exp=%u leoff=%u lecnt=%u</code></td><td>L237</td><td>plan 内各段起始偏移；combine 端必须用同一套</td></tr>
+<tr><td><code>[ln] ctx raw=%x dim=%u infoSz=%u info=%x</code></td><td>L250</td><td><code>GetHcclContext</code> 返回的原始指针、维度、op param 大小</td></tr>
+<tr><td><code>[ln] ctx sz=%u winMB=%u localIn=%x</code></td><td>L268</td><td>通信域 rank 数、窗口大小（MB）、本卡 WindowIn</td></tr>
+<tr><td><code>[ln] ctx same r=%u ptr=%x win=%x</code> / <code>ctx peer r=%u ptr=%x win=%x</code></td><td>L271 / L273</td><td>本卡与对端 rank 的窗口映射地址；<code>dmirror</code> 比较可判断是否同址别名</td></tr>
+<tr><td><code>[ln] ctx qptab=%x qpnum=%u</code></td><td>L283</td><td>QP 表基址与 QP 数；<code>aiRMAInfo</code> 为空时这里通常是 0</td></tr>
+<tr><td><code>[ln] route aiv=%u tok=%u..%u dstride=%u mscratch=%u sscratch=%u</code></td><td><code>BuildLocalRoutePlanParallel</code> L577-578</td><td>本 AIV 负责的 token 区间；三个 scratch 偏移（UB 内布局）</td></tr>
+<tr><td><code>[ln] reduce pkt=%u exp=%u tok=%u..%u aiv=%u cslice=%u</code></td><td><code>ReduceLocalCounts</code> L696</td><td>本 AIV 的 packet 数、专家数、token 区间、计数片大小</td></tr>
+<tr><td><code>[ln] outbound srv=%u stride=%u</code></td><td><code>PlanOutboundPayloads</code> L752</td><td>目标 server 数与记录步长（本次 14400）</td></tr>
+<tr><td><code>[ln] ctl self=%u proxy=%u rps=%u inSrv=%u</code></td><td><code>PublishCountControls</code> L905-906</td><td>本 rank、目标 proxy rank（=target×16+rankInServer）、rps、本卡在 server 内序号</td></tr>
+<tr><td><code>[ln] ctl dst=%x src=%x bytes=%u</code></td><td>L907-909</td><td>目标窗口内地址、本地 payload 地址、长度（=controlStride）</td></tr>
+<tr><td><code>[ln] ctl in=%x off=%x foff=%x</code></td><td>L912-914</td><td>窗口基址、payload 偏移、flag 偏移；<code>in+off</code> 应等于 dst</td></tr>
+<tr><td><code>[ln] qp dst=%u info=%x num=%u size=%u addr=%x</code></td><td>L937-938</td><td>QP 表指针、每 rank QP 数、WQ 结构大小、SQ 基址</td></tr>
+<tr><td><code>[ln] sq dst=%u head=%u tail=%u depth=%u</code></td><td>L943</td><td>发送队列头/尾/深度；<code>head-tail ≥ depth-1</code> 时 <code>PostRdmaSend</code> 会等待</td></tr>
+<tr><td><code>[ln] qpr dst=%u buf=%x wqesz=%u wqn=%u db=%x sl=%u n=%u cur=%u</code></td><td>L956-958</td><td>WQE 环基址、WQE 大小、wq 编号、doorbell 地址、sl、aiRMA rank 总数/当前 rank</td></tr>
+<tr><td><code>[ln] mem dst=%u tbl=%x strd=%u max=%u det=%x</code></td><td>L964-966</td><td>mem 描述表、detail 数组步长与数量、detail 基址</td></tr>
+<tr><td><code>[ln] key dst=%u r=%u l=%u</code></td><td>L971</td><td>REMOTE_INPUT 的 rkey 与本地 lkey；WQE 用它们做 RDMA write/read</td></tr>
+<tr><td><code>[ln] owner rows=%u phys=%d lexp=%u</code></td><td><code>ApplyProxyAggregatesToOwner</code> L1108</td><td>本卡总行数、物理偏移、本地专家数；<b>recv_x 的行数与布局由这两个数决定</b></td></tr>
+<tr><td><code>[ln] ack src=%u in=%x ack=%x dst=%x st=%u</code></td><td><code>PublishBaseAcksFromProxies</code> L1260</td><td>源 server、本地入口地址、ack 结构地址、对端地址、状态</td></tr>
+<tr><td><code>[ln] s14 bad aiv=%u pkt=%u expert=%u begin=%u tgt=%u mc=%u</code></td><td><code>ApplyAllReturnedRowBases</code> L1397</td><td>回填时发现目标行基址缺失/越界</td></tr>
+<tr><td><code>[ln] s14 base aiv=%u pkt=%u expert=%u own=%u lx=%u base=%d row=%d</code></td><td>L1410</td><td>正常回填：own=owner rank、lx=本地专家、base=行基址、row=最终行</td></tr>
+<tr><td><code>[ln] end win t=%u r=%u in=%x out=%x</code> … <code>end dst ctl=%x ack=%x st=%u/%u</code></td><td><code>DumpEndState</code> L86-135</td><td>结束快照：各目标 proxy 的窗口地址、本卡窗口、ctx/aiRMA、ctl/ack 目标、两段 stride</td></tr>
+</table>
+
+<h3>H.3 notify <code>TracePoint</code> 编号对照</h3>
+<table>
+<tr><th style="width:150px">编号</th><th style="width:330px">函数（N）</th><th>v 的含义</th></tr>
+<tr><td>101 / 102 / 103</td><td><code>Init</code> L202 / L209 / L286</td><td>epRankId</td></tr>
+<tr><td>201 / 202 / 203</td><td><code>Cleanup</code> L427 / L438 / L455</td><td>清零区间的 begin / end / packetEnd</td></tr>
+<tr><td>301</td><td><code>InitPlanHeader</code> L557</td><td>planElements</td></tr>
+<tr><td>401 / 402 / 403 / 404</td><td><code>BuildLocalRoutePlanParallel</code> L581 / L584 / L638 / L645</td><td>token 区间起、每 64 个 token、区间止、函数结束</td></tr>
+<tr><td>501 / 502 / 503 / 504</td><td><code>ReduceLocalCounts</code> L680 / L693 / L703 / L741</td><td>expertEnd、结束、当前 token、写入完成</td></tr>
+<tr><td>601</td><td><code>PlanOutboundPayloads</code> L781</td><td>serverNum</td></tr>
+<tr><td>700 / 701 / 702 / 703 / 704 / 705 / 706</td><td><code>PublishCountControls</code> L893 / L886 / L990 / L900 / L981 / L978 / L986</td><td>700=进入发送、701=循环起点 target、703=拿到 dst、704=payload 提交后、705=RDMA 提交失败、706=flag 提交失败、702=全部完成</td></tr>
+<tr><td>801 / 802 / 803 / 804</td><td><code>AggregateServerCounts</code> L1008 / L1014 / L1040 / L1062</td><td>sourceServer、结束、ownerInServer、完成</td></tr>
+<tr><td>901 / 902 / 903 / 904</td><td><code>ApplyProxyAggregatesToOwner</code> L1074 / L1078 / L1087 / L1121</td><td>proxy、结束、localExperts、完成</td></tr>
+<tr><td>1001 / 1002</td><td><code>FanoutBaseAckSlicesToProxies</code> L1138 / L1145</td><td>proxyInServer、完成</td></tr>
+<tr><td>1101 / 1102</td><td><code>WaitAllBaseAckSlices</code> L1154 / L1158</td><td>owner、完成</td></tr>
+<tr><td>1201 / 1202</td><td><code>AssembleBaseAcksAtProxies</code> L1175 / L1239</td><td>sourceServer、完成</td></tr>
+<tr><td>1300 / 1301 / 1302 / 1303 / 1304 / 1305</td><td><code>PublishBaseAcksFromProxies</code> L1253 / L1257 / L1297 / L1280 / L1277 / L1293</td><td>source、sourceServer、完成、发送后、每次重试、等 flag</td></tr>
+<tr><td>1401 / 1402 / 1403 / 1404 / 1405 / 1406</td><td><code>ApplyAllReturnedRowBases</code> L1311 / L1318 / L1341 / L1366 / L1417；入口 L1549</td><td>total、target、localMaxRows、packet、end；<b>1406 由每个被追踪核打印</b>，缺 1406 说明该核没跑完 stage 14</td></tr>
+</table>
+
+<h3>H.4 dispatch kernel 打点（<b>D</b>）</h3>
+<table>
+<tr><th style="width:390px">日志模式</th><th style="width:270px">函数 · 行号</th><th>含义 / 计算</th></tr>
+<tr><td><code>[ln] dx boot aiv=%u rank=%u rpv=%u bs=%u max=%u k=%u srv=%u h=%u ck=%u lexp=%u</code></td><td><code>Init</code> L65-67</td><td>本核号、rank、server 内序号、bs/maxBs、k、server 数、h、chunkPackets（本次 9）、本地专家数（8）</td></tr>
+<tr><td><code>[ln] dx geom aiv=%u pay=%x i0=%x i1=%x s0=%x s1=%x gap=%u winB=%u rs=%u rnd=%u</code></td><td><code>DumpGeometry</code> L249-253</td><td>payload 起点、源 server 0/1 的 recv 页地址、send 页地址、<code>gap=i1-i0</code>、窗口字节数、recordStride、round</td></tr>
+<tr><td><code>[ln] dx planv aiv=%u pc=%u,%u mc=%u,%u</code></td><td><code>DumpPlanValues</code> L268-269</td><td>发给 server 0/1 的 packet 数与 member 数（notify 的成品）</td></tr>
+<tr><td><code>[ln] dx planv pd0=... pd1=... md0..md2</code></td><td>L280-287</td><td>packetDesc 的前 8 个 int32、memberDesc 的前 9 个 int32；用于判断 plan 内容本身是否合理</td></tr>
+<tr><td><code>[ln] dx bchk ... pk=%u mem=%u to=%u mo=%u by=%u h=... mv=...</code></td><td><code>DumpSendBatches</code> L316-318</td><td>发送前自检：pk/mem、<code>to=AlignUp32(32+pk*12)</code>、<code>mo=AlignUp32(to+pk*14400)</code>、<code>by=AlignUp32(mo+mem*12)</code>；h=头 4 字、mv=member 前 4 字</td></tr>
+<tr><td><code>[ln] dx bchk ... ms=%d mx=%d ps=%d px=%d</code></td><td>L329-330</td><td>member 段与 packet 段的 int32 校验和/异或；跨跳比对用</td></tr>
+<tr><td><code>[ln] dx saddr aiv=%u rank=%u d=%u pk=%u mem=%u b=%x.%x r=%x.%x ing=%x bytes=%u</code></td><td><code>SendMetadata</code> L564-568</td><td>目标 rank、目标 server、批次大小、本地 batch 地址、对端窗口地址、ingress 偏移、字节数；<b>只在 dbgSend_ 未满时打印</b></td></tr>
+<tr><td><code>[ln] dx send aiv=%u srv=%u pk=%u ch=%u</code></td><td><code>TrySendServer</code> L616-617</td><td>该 server 首次推进时打印：packet 数、chunk 数</td></tr>
+<tr><td><code>[ln] dx recv0 aiv=%u src=%u</code></td><td><code>TryReceiveSource</code> L703</td><td>源 server 明确有 0 个 packet（空页），走快速路径</td></tr>
+<tr><td><code>[ln] dx ihdr aiv=%u src=%u pk=%u mem=%u w2=%u w3=%u w4=%u ing=%x.%x</code></td><td>L733-737</td><td>接收端读到的 ingress 头：w2=packetMetaOffset（应为 32）、w3=tokenRecordOffset（应为 800）、w4=memberMetaOffset（应为 922400）；三者同时为 0 说明读到的不是发送端写的头</td></tr>
+<tr><td><code>[ln] dx rmem ... mmo=%u mv=%d,%d,%d,%d ok=%u</code></td><td>L755-756</td><td>RDMA 落盘后 member 前 4 字；<code>ok=1</code> 表示第一个专家落在源 server 的专家区间</td></tr>
+<tr><td><code>[ln] dx rmem ... ms=%d mx=%d</code></td><td>L757-758</td><td>与 <code>bchk</code> 的 ms/mx 同算法，用来判断“发送端原样数据”与“跨机到达后数据”是否一致</td></tr>
+<tr><td><code>[ln] dx snap ... pre=... post=...</code></td><td>L784-786</td><td>fanout 前后各读一次 member 段；两者不同 = 页在消费期间仍被写入</td></tr>
+<tr><td><code>[ln] dx recv aiv=%u src=%u pk=%u mem=%u ing=%x.%x</code></td><td>L792-794</td><td>该源 server 的整页接收完成</td></tr>
+<tr><td><code>[ln] dx rhdr ... ch=%u ... w2/w3/w4</code></td><td>L821-823</td><td>每个 chunk 重新读同一页头；与 <code>ihdr</code> 漂移 = 页被覆盖</td></tr>
+<tr><td><code>[ln] dx rchunk ... ch=%u pk=%u</code> / <code>rdone ...</code></td><td>L829-830 / L834</td><td>chunk 持久化完成 / 全部 chunk 完成并置 REVERSE_DONE</td></tr>
+<tr><td><code>[ln] dx own aiv=%u src=%u px=%u pk=%u ch=%u ing=%x.%x</code></td><td><code>TryConsumeOwner</code> L897-899</td><td>owner 首次尝试：源 server、proxy（rankInServer）、packet 数、chunk 数、ingress 偏移</td></tr>
+<tr><td><code>[ln] dx ohdr ... w0=%u w1=%u w2=%u w3=%u w4=%u</code></td><td>L903-905</td><td>owner 读到的 fanout 头；w2 应为 32（不是 0）</td></tr>
+<tr><td><code>[ln] dx odone ...</code></td><td>L911</td><td>该 (src,proxy) 所有 chunk 消费完</td></tr>
+<tr><td><code>[ln] dx ochunk ... ch=%u b=%u e=%u my=%u..%u</code></td><td>L934-935</td><td>chunk 区间 [b,e) 与按 worker 切出的子区间 [myBegin,myEnd)</td></tr>
+<tr><td><code>[ln] dx fchk aiv=%u src=%u w0=%u w1=%u w2=%u w4=%u</code></td><td><code>TryConsumeOwner</code> L1106-1107</td><td>fanout 头自检：w0/w1 为 chunk/成员数，w2 应为 32，w4 应为 922400</td></tr>
+<tr><td><code>[ln] dx fchk ... mv=%d,%d,%d,%d ok=%u ms=%d mx=%d</code></td><td>L1108-1110</td><td>fanout 后 member 前 4 字、专家区间判定、校验和/异或；<b>与 <code>rmem</code> 的 ms/mx 对照可判定坏在 fanout 还是跨机</b></td></tr>
+<tr><td><code>[ln] dx rpers ...</code></td><td><code>PersistReverseBatch</code> L1124-1126</td><td>反查项持久化区间与头字段</td></tr>
+<tr><td><code>[ln] dx aaddr ... mmo=%u b=%x.%x m=%x.%x wrap=%u pbd=%u nd=%u ov=%u</code></td><td>L1161-1164</td><td>地址探针：member 地址是否 32 位回绕；<code>pbd</code>=本页实际 payload 字节；<code>nd</code>=与下一页的距离；<code>ov=1</code> 表示下一页会覆盖本页尾部</td></tr>
+<tr><td><code>[ln] dx aaddr3 ... h=... mv=...</code></td><td>L1165-1166</td><td>batch+0 与 batch+memberMetaOffset 各前 4 字；若两组相同 = member 读取别名到了头</td></tr>
+<tr><td><code>[ln] dx nbor ... nd=%u nh=%d,%d same=%u</code></td><td>L1175-1176</td><td>直接读 batch+nd 处两个 int32；<code>same=1</code>（与本页 member 前两字相同）即“下一页头覆盖本页 member”被证实</td></tr>
+<tr><td><code>[ln] dx rslot ... o=%u mi=%u slot=%d e=%d row=%d begin=%u cnt=%u</code></td><td>L1209-1211</td><td>topkSlot 越界（&lt;0 或 ≥k）；继续解析会读到 tokenRecord 之外</td></tr>
+<tr><td><code>[ln] dx badmc ... mb=%u mc=%u k=%u</code></td><td>L1254-1256</td><td>memberCount &gt; k：元数据已坏，直接跳过该 packet</td></tr>
+<tr><td><code>[ln] dx pkt ... t=%u mb=%u mc=%u lm=%u r0=%u</code></td><td>L1266-1268</td><td>本 packet 的源 token、member 起点/数量、命中本 rank 的 member 数、第一行行号</td></tr>
+<tr><td><code>[ln] dx badexp ... e=%d row=%d begin=%u cnt=%u</code></td><td>L1312-1314</td><td>专家 id 不在源 server 的专家区间，跳过</td></tr>
+<tr><td><code>[ln] dx badrow ... lx=%u off=%d er=%d row=%u bound=%u</code></td><td>L1329-1331</td><td>行号 ≥ rowBound（本卡最后一个本地专家的基址+计数）</td></tr>
+<tr><td><code>[ln] dx s1 / s2 / s3 / s4</code></td><td><code>Process</code> L75 / L79 / L83 / L87</td><td>四段同步边界：建头、建记录+清 scratch、三流水线、排空</td></tr>
+</table>
+
+<h3>H.5 <code>cam_moe_layered_comm.h</code> 的 QP 打点（<b>D</b>，全部三种算子共用）</h3>
+<table>
+<tr><th style="width:420px">日志模式</th><th style="width:250px">位置</th><th>含义</th></tr>
+<tr><td><code>[ln] qpa aiv=%u dst=%u dva=%x.%x rkey=%u raddr=%x.%x rsz=%x.%x head=%x tail=%x buf=%x db=%x</code></td><td><code>PostRdmaSend</code> L164-172</td><td><code>dva</code>=调用方传入的远端窗口地址（WQE 实际要写的地址）；<code>rkey</code>/<code>raddr</code>=AiRMA REMOTE_INPUT 的 key 与注册地址；两者不一致说明“写的地址不是注册过的窗口”。<code>head/tail</code> 是队列位置，<code>buf</code> 是 WQE 环，<code>db</code> 是 doorbell。</td></tr>
+</table>
+<div class="small">该打点只在前 16 个 AIV、且 <code>PostRdmaSend</code> 被调用时打印（<code>if (GetBlockIdx() &lt; 16U)</code>，L156）。所以 <code>qpa</code> 的数量等于“真实下发的 RDMA WQE 次数”的一个子集。</div>
+
+<h3>H.6 combine kernel 打点（<b>C</b>）</h3>
+<table>
+<tr><th style="width:390px">日志模式</th><th style="width:270px">位置</th><th>含义</th></tr>
+<tr><td><code>[ln] cx boot aiv=%u rank=%u bs=%u real=%u k=%u srv=%u h=%u lexp=%u oc=%u ck=%u</code></td><td><code>Init</code> L70-72</td><td>bs、realMaxBs、k、server 数、h、本地专家数、<code>ownerCapacity</code>（combine 行容量）、chunkPackets（本次 4）</td></tr>
+<tr><td><code>[ln] cx c1 … c7</code></td><td><code>Process</code> L79 / L82 / L90 / L94 / L100 / L104 / L109</td><td>见 F.5 的 c1–c7；最后一条出现的位置就是 combine 卡住的阶段</td></tr>
+</table>
+<div class="small">combine 没有再细分 <code>tp</code> 打点；定位粒度是“哪个阶段”。若要继续细分，需要在对应函数内新增 <code>CXLOG</code>（当前没有）。</div>
+
+<!-- ============================================================ -->
+<h2 id="math">I · 打点里的计算：逐条算一遍</h2>
+
+<h3>I.1 为什么 <code>bchk</code> 与 <code>rmem</code> 不能直接逐字比较</h3>
+<table>
+<tr><th style="width:150px">项</th><th style="width:330px"><code>bchk</code>（发送端）</th><th style="width:330px"><code>rmem</code>（接收端）</th></tr>
+<tr><td>方向</td><td>本卡 <code>localOut_</code> 里已 staging 的 batch</td><td>本卡 <code>WindowIn</code> 里 RDMA/直写落下的 ingress 页</td></tr>
+<tr><td>长度来源</td><td>plan 的 <code>packetCount/memberCount</code> 直接算</td><td>从对方写的头里读 <code>memberCount</code></td></tr>
+<tr><td>校验范围</td><td><code>min(members, maxBs*k)</code> 个 member、<code>min(packets, maxBs)</code> 个 packet</td><td>同左（但 member 数来自头）</td></tr>
+<tr><td>可比的是</td><td colspan="2"><b>只比 <code>ms/mx</code>（以及 <code>mv</code> 的前几个字）</b>；<code>by</code>/<code>to</code>/<code>mo</code> 是发送端口径，接收端没有同名输出。</td></tr>
+<tr><td>本机 d=0 的特殊性</td><td colspan="2"><code>rank == epRankId</code> 时走 <code>CopyPeerBytes</code> 本地拷贝（L525-526），不是 RDMA；此时 <code>qpa</code> 不会打印。</td></tr>
+</table>
+
+<h3>I.2 一次 <code>bchk</code> 的完整数值（假设该目标 server 全命中：pk=64, mem=512）</h3>
+<pre>to = AlignUp32(32 + 64×12)            = AlignUp32(800)      = 800
+mo = AlignUp32(800 + 64×14400)        = AlignUp32(922400)   = 922400
+by = AlignUp32(922400 + 512×12)       = AlignUp32(928544)   = 928544
+
+ms = Σ  int32(memberMeta[0 .. 512*12/4))
+mx = ⊕  int32(memberMeta[0 .. 512*12/4))     // 按 32 位回绕
+ps = Σ  int32(packetMeta[0 .. 64*12/4))
+px = ⊕  int32(packetMeta[0 .. 64*12/4))</pre>
+<div class="small">求和/异或都按 int32 字进行（<code>WordChecksum</code>，dispatch kernel L220-237）。和与异或同时用：单个字错位会被异或抓到，整段搬移错位通常和也会变，但两者组合能区分“重复写”与“部分覆盖”。</div>
+
+<h3>I.3 <code>aaddr</code> 的四个判据怎么算</h3>
+<pre>b    = batch 基址（ingress 页内 payload 起点）
+m    = batch + memberMetaOffset            // 本次 922400
+wrap = (uint32(m) &lt; uint32(b)) ? 1 : 0     // 低 32 位回绕 → 地址截断
+pbd  = DispatchBatchPayloadBytes(头里的 pk, 头里的 mem, 14400)
+       = AlignUp32(922400 + mem×12)
+nd   = 下一页 recv 页 - 本页 recv 页        // 页间距
+ov   = (nd != 0 &amp;&amp; nd &lt; pbd) ? 1 : 0        // 下一页头会压到本页 member 尾部</pre>
+<table>
+<tr><th style="width:180px">现象</th><th>结论</th></tr>
+<tr><td><code>wrap=1</code></td><td>member 地址比 batch 基址还低，几乎只能是 32 位截断或基址算错</td></tr>
+<tr><td><code>ov=1</code></td><td>页容量不足：下一页的 <code>DispatchBatchMeta</code> 正好落在本页 memberMeta 区，<code>nbor same=1</code> 可进一步确认</td></tr>
+<tr><td><code>aaddr3</code> 的 <code>h</code> 与 <code>mv</code> 完全相同</td><td>member 读取别名到了头（地址没截断但基址用了 batch 本身）</td></tr>
+<tr><td><code>ihdr</code> 的 <code>w2/w3/w4</code> 全 0</td><td>读到的头不是发送端写的：页未可见或偏移错</td></tr>
+</table>
+
+<h3>I.4 <code>badrow</code> 的 <code>bound</code> 从哪来</h3>
+<pre>rowBound = plan[localExpertOffset + (localExperts-1)]
+         + plan[localExpertCountOffset + (localExperts-1)]     // L1295-1296
+row      = plan[localExpertOffset + (expertId % localExperts)]
+         + expertRow                                            // L1325-1326</pre>
+<div class="small"><code>localExpertOffset/Count</code> 由 notify stage 8 写入（L1100-1101）。所以 <code>badrow</code> 既可能是 owner 拿到了坏 expertRow，也可能是 notify 的行基址本身错——需要对照 notify 的 <code>[ln] owner rows=... phys=...</code> 与 <code>s14 base ...</code>。</div>
+
+<h3>I.5 notify 的 <code>tp</code> 编码怎么读</h3>
+<pre>[ln] tp 402 aiv 3 v 192
+       │   │      │
+       │   │      └─ detail：这里是一个 token 号（每 64 个 token 打一次）
+       │   └─ AIV 编号（只有 0..15 会打印）
+       └─ 402 = stage 4 × 100 + step 02 → ReduceLocalCounts 里的“当前 token”</pre>
+<div class="small">查表：先按百位找 stage，再按后两位在该 stage 的函数里找 <code>TracePoint</code> 调用点（H.3 表）。</div>
+
+<!-- ============================================================ -->
+<h2 id="debug">J · 用打点定位：一条可执行的判断顺序</h2>
+
+<table>
+<tr><th style="width:52px">步</th><th style="width:340px">先看什么</th><th>判定</th></tr>
+<tr><td>1</td><td><code>[ln-host] launch notify</code> 有没有</td><td>没有 → 没进 layered 分支（检查 <code>DEEPEP_LAYERED_RANKS_PER_SERVER</code> 与 CANN 版本）；有 → 算子已下发</td></tr>
+<tr><td>2</td><td><code>[ln] boot</code>、<code>tiling key 23 entered</code>、<code>t23 data ok</code></td><td>缺 boot → device 日志没开或 kernel 没起；有 boot 缺 23 → key/编译问题；缺 data ok → tiling 结构体读失败</td></tr>
+<tr><td>3</td><td>最后一条 <code>[ln] stage n</code> + 最后一条 <code>[ln] tp P</code></td><td>n 表示 1..n-1 已完成、卡在 stage n；P 定位到语句；若只有 stage 没有该 stage 的任何 tp，说明卡在 <code>StageBoundary</code> 的 <code>SyncAll</code>（有核没到）</td></tr>
+<tr><td>4</td><td><code>[ln] dx s1..s4</code> 与 <code>[ln] dx bchk</code></td><td>bchk 出现且 ms/mx 正常 → 发送端 staging 正确；不出现 → 卡在 BuildBatchMeta/BuildRecords</td></tr>
+<tr><td>5</td><td><code>[ln] dx ihdr</code> 的 w2/w3/w4</td><td>分别为 32/800/922400 → 头正确；全 0 → 页未可见或读到空页</td></tr>
+<tr><td>6</td><td><code>rmem ms/mx</code> 对 <code>bchk ms/mx</code></td><td>相同 → 跨机这一段没坏；不同 → 坏在“发送端 → 对端窗口”</td></tr>
+<tr><td>7</td><td><code>fchk ms/mx</code></td><td>与 rmem 不同 → 坏在 fanout（<code>CopyMemberMetaRangeToOwner</code> 的偏移）</td></tr>
+<tr><td>8</td><td><code>aaddr ov/wrap</code>、<code>nbor same</code></td><td>ov=1 或 same=1 → 页容量/页间距问题；wrap=1 → 32 位地址截断</td></tr>
+<tr><td>9</td><td><code>badmc / badexp / badrow / rslot</code></td><td>说明坏数据已进到 owner 解析层；结合 5–8 判断源头</td></tr>
+<tr><td>10</td><td><code>[ln] dx s3</code> 是否出现</td><td>不出现 → 三流水线没收敛（flag 没等到或提前退出）</td></tr>
+</table>
+
+<div class="warnbox"><b>当前问题的定性仍然不变：</b>S5（跨机落页/可见性）产生坏数据，S7（owner 消费）触发越界；不能据此说 owner 核逻辑有 bug。507035 的修复提交是 <code>3cd5754</code>，<b>待本次运行验证</b>，本页不写“已修复”。</div>
+
+<h2 id="lookup">K · 函数速查：看到名字就知道属于谁</h2>
+<div class="small">按“层级 → 函数 → 算子 → 角色”排列。行号只在已核对处给出；<b>H</b>=脚本/Python/host，<b>N</b>/<b>D</b>/<b>C</b> 同前。</div>
+<table>
+<tr><th style="width:90px">层</th><th style="width:330px">函数</th><th style="width:60px">算子</th><th>角色（一句话）</th></tr>
+<tr><td>shell</td><td><code>rebuild_deepep.sh</code> 主流程</td><td><b>H</b></td><td>清 kernel_meta、编译、装 wheel、建软链、校验</td></tr>
+<tr><td>shell</td><td><code>run_a3_layered.sh</code> 主流程</td><td><b>H</b></td><td>设日志/窗口/tokens，起子脚本，过滤并汇总打点</td></tr>
+<tr><td>shell</td><td><code>run_test_internode_a3.sh</code></td><td><b>H</b></td><td>钉死拓扑环境变量，<code>python test_internode_a3.py --num-processes 16</code></td></tr>
+<tr><td>Python</td><td><code>init_dist</code></td><td><b>H</b></td><td>建 torch.distributed/HCCL 通信域</td></tr>
+<tr><td>Python</td><td><code>test_main</code></td><td><b>H</b></td><td>配置打印、构造 topk、跑 layout/dispatch/combine/tuning</td></tr>
+<tr><td>Python</td><td><code>test_correctness</code> / <code>test_tuning</code></td><td><b>H</b></td><td>数值断言 / 按 kernel 名测时间</td></tr>
+<tr><td>Python</td><td><code>NormalStrategy.dispatch</code> / <code>combine</code></td><td><b>H</b></td><td>按 <code>num_rdma_ranks</code> 分流到 internode 实现</td></tr>
+<tr><td>Python</td><td><code>_internode_dispatch</code> / <code>_internode_combine</code></td><td><b>H</b></td><td>组装参数、调 pybind runtime</td></tr>
+<tr><td>C++ host</td><td><code>Buffer::Buffer</code></td><td><b>H</b></td><td>读分层开关、算拓扑、记录 round/tokens</td></tr>
+<tr><td>C++ host</td><td><code>Buffer::get_dispatch_layout</code></td><td><b>H</b></td><td>下发 <code>aclnnDispatchLayout</code>（不是分层三算子）</td></tr>
+<tr><td>C++ host</td><td><code>Buffer::internode_dispatch</code></td><td><b>H</b></td><td>按序下发 notify → 分配 recv → dispatch → 返回 handle</td></tr>
+<tr><td>C++ host</td><td><code>Buffer::internode_combine</code></td><td><b>H</b></td><td>校验 handle/plan/行数 → 下发 combine</td></tr>
+<tr><td>aclnn</td><td><code>aclnnNotifyDispatchNormalLayered</code> 的 GetWorkspaceSize/执行</td><td><b>H</b></td><td>算 workspace、设 server type=MTE、转 inner</td></tr>
+<tr><td>aclnn</td><td><code>aclnnCamMoeDispatchNormalLayered</code></td><td><b>H</b></td><td>设 MTE 后转 inner</td></tr>
+<tr><td>aclnn</td><td><code>aclnnCamMoeCombineNormalLayered</code></td><td><b>H</b></td><td>设 MTE 后转 inner</td></tr>
+<tr><td>tiling</td><td><code>NotifyTiling</code></td><td><b>N</b></td><td>plan 各段大小、workspace 16MB、key=23</td></tr>
+<tr><td>tiling</td><td><code>CamMoeDispatchNormalLayeredTiling</code></td><td><b>D</b></td><td>recordStride/chunk 数、AIV 40、key=13000</td></tr>
+<tr><td>tiling</td><td><code>CamMoeCombineNormalLayeredTiling</code></td><td><b>C</b></td><td>partialStride/chunk 数、key=13000</td></tr>
+<tr><td>tiling</td><td><code>ConfigureMc2</code></td><td><b>H</b></td><td>声明 hierarchy + AIV_ENGINE（三个 tiling 共用）</td></tr>
+<tr><td>kernel</td><td><code>NotifyKernel::Init</code></td><td><b>N</b></td><td>取 ctx/QP 表、窗口、plan 头</td></tr>
+<tr><td>kernel</td><td><code>Cleanup</code></td><td><b>N</b></td><td>stage 1：清 plan 与计数片</td></tr>
+<tr><td>kernel</td><td><code>InitPlanHeader</code></td><td><b>N</b></td><td>stage 2：写 magic/version/topology</td></tr>
+<tr><td>kernel</td><td><code>BuildLocalRoutePlanParallel</code></td><td><b>N</b></td><td>stage 3：topk → packet/member 描述</td></tr>
+<tr><td>kernel</td><td><code>ReduceLocalCounts</code></td><td><b>N</b></td><td>stage 4：多 AIV 计数前缀和</td></tr>
+<tr><td>kernel</td><td><code>PlanOutboundPayloads</code></td><td><b>N</b></td><td>stage 5：每目标 server 的偏移/字节</td></tr>
+<tr><td>kernel</td><td><code>PublishCountControls</code></td><td><b>N</b></td><td>stage 6：计数控制面发给同号 proxy</td></tr>
+<tr><td>kernel</td><td><code>AggregateServerCounts</code></td><td><b>N</b></td><td>stage 7：server 内合并</td></tr>
+<tr><td>kernel</td><td><code>ApplyProxyAggregatesToOwner</code></td><td><b>N</b></td><td>stage 8：按专家重排、定 recv_x 行</td></tr>
+<tr><td>kernel</td><td><code>FanoutBaseAckSlicesToProxies</code></td><td><b>N</b></td><td>stage 9：行基址切片下发</td></tr>
+<tr><td>kernel</td><td><code>WaitAllBaseAckSlices</code></td><td><b>N</b></td><td>stage 10：等本机收齐</td></tr>
+<tr><td>kernel</td><td><code>AssembleBaseAcksAtProxies</code></td><td><b>N</b></td><td>stage 11：组装 ack 包</td></tr>
+<tr><td>kernel</td><td><code>PublishBaseAcksFromProxies</code></td><td><b>N</b></td><td>stage 12：RDMA 回行基址</td></tr>
+<tr><td>kernel</td><td><code>ApplyAllReturnedRowBases</code></td><td><b>N</b></td><td>stage 13：回填 member.expertRow</td></tr>
+<tr><td>kernel</td><td><code>StageBoundary</code> / <code>TracePoint</code></td><td><b>N</b></td><td>打点基础设施（stage / tp）</td></tr>
+<tr><td>kernel</td><td><code>CamMoeDispatchNormalLayered::Init</code></td><td><b>D</b></td><td>绑定指针、layout、窗口、epoch</td></tr>
+<tr><td>kernel</td><td><code>BuildBatchMeta</code></td><td><b>D</b></td><td>写每目标 server 的 32B 头</td></tr>
+<tr><td>kernel</td><td><code>BuildRecordsParallel</code></td><td><b>D</b></td><td>填 tokenRecord/memberMeta 并 staging</td></tr>
+<tr><td>kernel</td><td><code>InitPipelineScratch</code></td><td><b>D</b></td><td>清本核流水线状态</td></tr>
+<tr><td>kernel</td><td><code>RunPipeline</code></td><td><b>D</b></td><td>三角色并发调度器</td></tr>
+<tr><td>kernel</td><td><code>SendMetadata</code> / <code>SendChunk</code></td><td><b>D</b></td><td>发元数据 / 发数据 chunk</td></tr>
+<tr><td>kernel</td><td><code>TrySendServer</code></td><td><b>D</b></td><td>发送核：按 chunk 推进</td></tr>
+<tr><td>kernel</td><td><code>TryReceiveSource</code></td><td><b>D</b></td><td>接收核：等 flag、读头、fanout、持久化</td></tr>
+<tr><td>kernel</td><td><code>TryConsumeOwner</code></td><td><b>D</b></td><td>owner 核：读本机页、拆专家行</td></tr>
+<tr><td>kernel</td><td><code>CollectLocalPacketMembers</code></td><td><b>D</b></td><td>过滤专家/owner/行号/槽位</td></tr>
+<tr><td>kernel</td><td><code>ConsumeMetadataPacket</code></td><td><b>D</b></td><td>写 recv_x/topk_idx/topk_weights</td></tr>
+<tr><td>kernel</td><td><code>PersistReverseBatch</code></td><td><b>D</b></td><td>持久化反查项供 combine 用</td></tr>
+<tr><td>kernel</td><td><code>DrainOutbound</code></td><td><b>D</b></td><td>排水已提交 WQE</td></tr>
+<tr><td>kernel</td><td><code>DumpGeometry</code>/<code>DumpPlanValues</code>/<code>DumpSendBatches</code></td><td><b>D</b></td><td>纯诊断（无副作用）</td></tr>
+<tr><td>common</td><td><code>CommAdapter::Init</code></td><td><b>N/D/C</b></td><td>GetHcclContext → aiRMAInfo</td></tr>
+<tr><td>common</td><td><code>WindowIn</code> / <code>WindowOut</code></td><td><b>N/D/C</b></td><td>取本端/对端窗口地址</td></tr>
+<tr><td>common</td><td><code>LoadPeerWindow</code></td><td><b>N/D/C</b></td><td>按 rank 取对端窗口</td></tr>
+<tr><td>common</td><td><code>PostRdmaSend</code></td><td><b>N/D/C</b></td><td>组 WQE、敲门铃（打印 <code>qpa</code>）</td></tr>
+<tr><td>common</td><td><code>Drain</code></td><td><b>N/D/C</b></td><td>等待队列排空</td></tr>
+<tr><td>kernel</td><td><code>CamMoeCombineNormalLayered::Init</code></td><td><b>C</b></td><td>combine layout、窗口、epoch</td></tr>
+<tr><td>kernel</td><td><code>StageOwnerRowsAndBases</code></td><td><b>C</b></td><td>c1：本卡专家输出进窗口</td></tr>
+<tr><td>kernel</td><td><code>FanoutExpertBases</code></td><td><b>C</b></td><td>c2：专家偏移广播</td></tr>
+<tr><td>kernel</td><td><code>RunPartialPipeline</code></td><td><b>C</b></td><td>c4：按 chunk 发 partial</td></tr>
+<tr><td>kernel</td><td><code>WaitSourcePartials</code></td><td><b>C</b></td><td>c5：等 partial 到齐</td></tr>
+<tr><td>kernel</td><td><code>FinalizeOutput</code></td><td><b>C</b></td><td>c6：逐 server partial 求和并 cast 回写</td></tr>
+<tr><td>kernel</td><td><code>PublishSourceConsumed</code>/<code>WaitConsumed</code></td><td><b>C</b></td><td>c7：释放窗口供下一轮复用</td></tr>
+</table>
+
+<h2>附：本页所有引用位置</h2>
+<table>
+<tr><th style="width:420px">文件</th><th>本页用到的位置</th></tr>
+<tr><td><code>scripts/rebuild_deepep.sh</code></td><td>L46-47、L53-54、L56、L69、L79、L82-98</td></tr>
+<tr><td><code>scripts/run_a3_layered.sh</code></td><td>L20、L23-27、L32-39、L59、L64-65、L76</td></tr>
+<tr><td><code>tests/python/deepep/run_test_internode_a3.sh</code></td><td>L33、L39-44、L50-51、L55-63、L76</td></tr>
+<tr><td><code>tests/python/deepep/test_internode_a3.py</code></td><td>L44-47、L93-99、L119、L307-340、L382-391、L430-517、L521-593、L619-661、L672-727</td></tr>
+<tr><td><code>python/deep_ep/deep_ep/buffer.py</code></td><td>L29-58</td></tr>
+<tr><td><code>python/deep_ep/deep_ep/strategies/normal_strategy.py</code></td><td>L76、L103、L112、L254、L312、L363</td></tr>
+<tr><td><code>csrc/deepep/deep_ep.cpp</code></td><td>L76-77、L98-114、L126-161、L165-169、L772-844、L985-1036</td></tr>
+<tr><td><code>csrc/deepep/pytorch_npu_helper.hpp</code></td><td>L553、L586</td></tr>
+<tr><td><code>csrc/deepep/ops/op_host/op_api/aclnn_notify_dispatch_normal_layered.cpp</code></td><td>L14-53</td></tr>
+<tr><td><code>csrc/deepep/ops/op_host/op_api/aclnn_cam_moe_dispatch_normal_layered.cpp</code></td><td>L7-25</td></tr>
+<tr><td><code>csrc/deepep/ops/op_host/op_api/aclnn_cam_moe_combine_normal_layered.cpp</code></td><td>L7-26</td></tr>
+<tr><td><code>csrc/deepep/ops/op_host/notify_dispatch_normal_layered_tiling.cc</code></td><td>L19、L114-144、L317-328</td></tr>
+<tr><td><code>csrc/deepep/ops/op_host/cam_moe_dispatch_normal_layered_tiling.cc</code></td><td>L63-80、L252-283</td></tr>
+<tr><td><code>csrc/deepep/ops/op_host/cam_moe_combine_normal_layered_tiling.cc</code></td><td>L40-42、L67-82、L262-289</td></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/notify_dispatch_normal_layered.cpp</code></td><td>L57-65、L86-177、L179-318、L560-741、L744-781、L841-990、L993-1122、L1124-1417、L1455-1567</td></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp</code></td><td>L38-89、L220-332、L335、L465-494、L520-656、L683-842、L844-941、L943-978、L1081-1344、L1425-1461</td></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/cam_moe_combine_normal_layered.cpp</code></td><td>L36-110、L196、L231、L588、L614、L621-666、L713</td></tr>
+<tr><td><code>csrc/deepep/ops/op_kernel/cam_moe_layered_comm.h</code></td><td>L35-57、L74-110、L134-205</td></tr>
+<tr><td><code>csrc/deepep/ops/common/include/cam_moe_layered_plan.h</code></td><td>L18、L202-231、L287-345、L453-477、L554-640（MakeWindowLayout）、L686-711（MakeCombineWindowLayout）</td></tr>
+<tr><td><code>csrc/deepep/cam_moe_layered_comm_context.cpp</code></td><td>L29-44（<b>仅 A5 路径</b>）、L356-444</td></tr>
+</table>
+
+<div class="note">
+<b>边界声明</b><br>
+· 本页只覆盖 A3（arch22 / 910_93）；A5（910_95）才会执行 <code>LayeredCommContextManager::Create</code> 与 hcomm 通道。<br>
+· <code>HCCL_SOCKET_IFNAME</code>、<code>HCCL_LOGIC_SUPERPOD_ID</code>、<code>HCCL_OP_EXPANSION_MODE</code>、<code>HCCL_BUFFSIZE</code> 在仓库内<b>没有读取点</b>（已 grep），由 CANN/HCCL 消费；本页只描述它们对链路的外部影响，标为 <span class="tag t-inf">推断</span>。<br>
+· 507035 统一表述为“已提交 <code>3cd5754</code>，待运行验证”。
+</div>
+
+</main>
+</div>
+</body>
+</html>

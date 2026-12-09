@@ -13,6 +13,11 @@ constexpr uint32_t kCopyTileBytes = 4096U;
 constexpr uint32_t kMaxTopk = 16U;
 constexpr uint32_t kMaxServers = 32U;
 constexpr uint32_t kProgressStride = static_cast<uint32_t>(COMBINE_FLAG_STRIDE);
+// Bounded SQ-credit wait for cross-node posts, same value dispatch uses. With
+// the default (0, wait forever) a single stalled QP turns the whole op into a
+// 30-50s hang that the runtime later reports as a vector core exception; with
+// a bound the kernel prints the failing rank/QP and keeps going.
+constexpr uint64_t kCrossPostTimeoutCycles = 1ULL << 32;
 
 template <typename T>
 class CamMoeCombineNormalLayered
@@ -105,7 +110,8 @@ private:
             DataCopyPad(*copyUb_, source, DataCopyExtParams{1U, sizeof(uint64_t), 0U, 0U, 0U},
                         DataCopyPadExtParams<uint8_t>{false, 0U, 0U, 0U});
             SyncFunc<HardEvent::MTE2_S>();
-            if (words.GetValue(0) == Expected(phase)) {
+            const uint64_t seen = words.GetValue(0);
+            if (seen == Expected(phase)) {
                 break;
             }
             AscendC::GetSystemCycle();
@@ -123,7 +129,10 @@ private:
             source.SetGlobalBuffer(src + offset);
             DataCopyPad(*copyUb_, source, DataCopyExtParams{1U, size, 0U, 0U, 0U},
                         DataCopyPadExtParams<uint8_t>{false, 0U, 0U, 0U});
-            SyncFunc<HardEvent::MTE2_V>();
+            // GM -> UB -> GM has no vector stage, so the dependency is MTE2 to
+            // MTE3. Waiting on MTE2_V here would release the V pipe (idle) and
+            // leave the UB->GM copy racing the load, copying stale staging data.
+            SyncFunc<HardEvent::MTE2_MTE3>();
             GlobalTensor<uint8_t> destination;
             destination.SetGlobalBuffer(dst + offset);
             DataCopyPad(destination, *copyUb_, DataCopyExtParams{1U, size, 0U, 0U, 0U});
@@ -150,11 +159,20 @@ private:
         } else {
             auto *src = (__gm__ uint64_t *)(outWindow_ + stagingOffset);
             CopyFlag(src, Expected(phase));
-            comm_.PostReadyFlag((GM_ADDR)src, (GM_ADDR)dst, rank, *doorbellUb_, *headUb_);
+            // The AiRMA WQE sources this word from GM through the NIC, not from
+            // the AIV cache. dispatch's SendFlagToRank flushes here for the same
+            // reason: without it the peer polls the previous invocation's value
+            // until the watchdog reports a vector core exception.
+#ifndef __DAV_C310__
+            cacheWriteThrough(reinterpret_cast<__gm__ uint8_t *>(src), sizeof(uint64_t));
+#endif
+            AscendC::PipeBarrier<PIPE_ALL>();
+            comm_.PostReadyFlag((GM_ADDR)src, (GM_ADDR)dst, rank, *doorbellUb_, *headUb_,
+                                kCrossPostTimeoutCycles);
         }
     }
 
-    __aicore__ inline void SendPayload(uint32_t rank, __gm__ uint8_t *source, __gm__ uint8_t *destination,
+    __aicore__ inline bool SendPayload(uint32_t rank, __gm__ uint8_t *source, __gm__ uint8_t *destination,
                                        uint32_t bytes)
     {
         if (rank / info_.ranksPerServer == server_) {
@@ -162,10 +180,20 @@ private:
         } else {
             for (uint32_t offset = 0U; offset < bytes;) {
                 const uint32_t size = min(bytes - offset, 1U << 20U);
-                comm_.PostRdmaSend(source + offset, destination + offset, rank, size, *doorbellUb_, *headUb_);
+                // Same as dispatch's SendMetadata: the WQE reads the staged
+                // partial from GM, so flush the cache line before ringing the
+                // doorbell or the NIC can ship stale bytes from a prior call.
+#ifndef __DAV_C310__
+                cacheWriteThrough(source + offset, size);
+#endif
+                if (!comm_.PostRdmaSend(source + offset, destination + offset, rank, size, *doorbellUb_, *headUb_,
+                                        kCrossPostTimeoutCycles)) {
+                    return false;
+                }
                 offset += size;
             }
         }
+        return true;
     }
 
     __aicore__ inline void StageOwnerRowsAndBases()
@@ -280,6 +308,13 @@ private:
             const int32_t weightBits = memberWords.GetValue(memberOffset + 3U);
             const uint32_t ownerRank = expert / localExperts_;
             const uint32_t localExpert = expert % localExperts_;
+            // Rows staged by an owner in the other server stay in that server's
+            // window, and WindowIn is the remote address put into a WQE, not a
+            // locally readable one. Each server's mirror rank contributes only
+            // its own owners' rows; FinalizeOutput sums the two partials.
+            if (ownerRank / info_.ranksPerServer != server_) {
+                continue;
+            }
             auto *ownerWindow = (__gm__ uint8_t *)comm_.WindowIn(ownerRank);
             auto *expertBases =
                 (__gm__ uint32_t *)(in_ + layout_.expertBaseOffset +
@@ -435,8 +470,13 @@ private:
                 outWindow_ + layout_.proxyPartialOffset + static_cast<uint64_t>(base + begin) * layout_.partialStride;
             auto *destination = (__gm__ uint8_t *)comm_.WindowIn(rank) + layout_.sourcePartialOffset +
                                 (static_cast<uint64_t>(returnBase) + begin) * layout_.partialStride;
-            SendPayload(rank, payload, destination,
-                        static_cast<uint32_t>((end - begin) * layout_.partialStride));  // 跨server发送
+            if (!SendPayload(rank, payload, destination,
+                             static_cast<uint32_t>((end - begin) * layout_.partialStride))) {  // 跨server发送
+                // Keep nextChunk unchanged so the chunk is retried; publishing
+                // SOURCE_READY after a failed post would let the peer consume a
+                // partial that never arrived.
+                return false;
+            }
             ++nextChunk;
         }
         if (nextChunk == chunks) {
@@ -656,7 +696,7 @@ private:
     {
         for (uint32_t server = GetBlockIdx(); server < info_.serverNum; server += AivNum()) {
             const uint32_t rank = server * info_.ranksPerServer + info_.rankInServer;
-            comm_.Drain(rank, 0U);
+            comm_.Drain(rank, kCrossPostTimeoutCycles);
         }
     }
 
@@ -691,48 +731,56 @@ extern "C" __global__ __aicore__ void cam_moe_combine_normal_layered(GM_ADDR roc
 {
     REGISTER_TILING_DEFAULT(CamMoeCombineNormalLayeredTilingData);
     TPipe pipe;
+    // Must match SetTilingKey(13000U) in cam_moe_combine_normal_layered_tiling.cc.
+    // Declaring the key here is what makes the op compiler emit the _13000
+    // funcEntry; without it only the default key-0 entry is generated.
+    if (TILING_KEY_IS(13000)) {
 #if (ORIG_DTYPE_RECV_X == DT_BF16 || ORIG_DTYPE_RECV_X == DT_FLOAT16)
-    GET_TILING_DATA_WITH_STRUCT(CamMoeCombineNormalLayeredTilingData, data, tiling);
-    TBuf rdmaUb;
-    pipe.InitBuffer(rdmaUb, 32U);
-    TBuf copyUb;
-    const uint32_t localExperts = data.layered.moeExpertNum / data.layered.epWorldSize;
-    const uint32_t expertBasesUbBytes = static_cast<uint32_t>(CombineExpertBasesUbBytes(localExperts));
-    pipe.InitBuffer(copyUb, expertBasesUbBytes + kCopyTileBytes);
-    TBuf progressUb;
-    const uint32_t workers = data.layered.aivNum > data.layered.serverNum ? data.layered.aivNum - data.layered.serverNum
-                                                                          : data.layered.aivNum;
-    const uint32_t progressBytes = data.layered.serverNum * workers * kProgressStride;
-    pipe.InitBuffer(progressUb, progressBytes);
-    TBuf partialUb;
-    pipe.InitBuffer(partialUb, CombinePartialUbBytes(data.layered.h));
-    TBuf weightedUb;
-    pipe.InitBuffer(weightedUb, CombinePartialUbBytes(data.layered.h));
-    TBuf ownerRowUb;
-    pipe.InitBuffer(ownerRowUb, CombineOwnerRowUbBytes(data.layered.h, sizeof(DTYPE_RECV_X)));
+        GET_TILING_DATA_WITH_STRUCT(CamMoeCombineNormalLayeredTilingData, data, tiling);
+        TBuf rdmaUb;
+        pipe.InitBuffer(rdmaUb, 64U);
+        TBuf copyUb;
+        const uint32_t localExperts = data.layered.moeExpertNum / data.layered.epWorldSize;
+        const uint32_t expertBasesUbBytes = static_cast<uint32_t>(CombineExpertBasesUbBytes(localExperts));
+        pipe.InitBuffer(copyUb, expertBasesUbBytes + kCopyTileBytes);
+        TBuf progressUb;
+        const uint32_t workers = data.layered.aivNum > data.layered.serverNum
+                                     ? data.layered.aivNum - data.layered.serverNum
+                                     : data.layered.aivNum;
+        const uint32_t progressBytes = data.layered.serverNum * workers * kProgressStride;
+        pipe.InitBuffer(progressUb, progressBytes);
+        TBuf partialUb;
+        pipe.InitBuffer(partialUb, CombinePartialUbBytes(data.layered.h));
+        TBuf weightedUb;
+        pipe.InitBuffer(weightedUb, CombinePartialUbBytes(data.layered.h));
+        TBuf ownerRowUb;
+        pipe.InitBuffer(ownerRowUb, CombineOwnerRowUbBytes(data.layered.h, sizeof(DTYPE_RECV_X)));
 #ifdef __DAV_C310__
-    TBuf hcommUb;
-    pipe.InitBuffer(hcommUb, HCOMM_UB_BUF_SIZE);
+        TBuf hcommUb;
+        pipe.InitBuffer(hcommUb, HCOMM_UB_BUF_SIZE);
 #endif
-    auto doorbellTensor = rdmaUb.GetWithOffset<uint64_t>(1U, 0U);
-    auto headTensor = rdmaUb.GetWithOffset<uint32_t>(1U, 16U);
-    auto expertBasesTensor = copyUb.GetWithOffset<uint32_t>(localExperts + 1U, 0U);
-    auto copyTensor = copyUb.GetWithOffset<uint8_t>(kCopyTileBytes, expertBasesUbBytes);
-    auto progressTensor = progressUb.Get<uint32_t>();
-    auto partialTensor = partialUb.Get<float>();
-    auto weightedTensor = weightedUb.Get<float>();
-    auto ownerRowTensor = ownerRowUb.Get<DTYPE_RECV_X>();
+        auto doorbellTensor = rdmaUb.GetWithOffset<uint64_t>(1U, 0U);
+        // Same as dispatch/notify: the UB->GM head writeback needs a 32B aligned
+        // UB address, so head must not share doorbell's 32B block (offset 16).
+        auto headTensor = rdmaUb.GetWithOffset<uint32_t>(1U, 32U);
+        auto expertBasesTensor = copyUb.GetWithOffset<uint32_t>(localExperts + 1U, 0U);
+        auto copyTensor = copyUb.GetWithOffset<uint8_t>(kCopyTileBytes, expertBasesUbBytes);
+        auto progressTensor = progressUb.Get<uint32_t>();
+        auto partialTensor = partialUb.Get<float>();
+        auto weightedTensor = weightedUb.Get<float>();
+        auto ownerRowTensor = ownerRowUb.Get<DTYPE_RECV_X>();
 #ifdef __DAV_C310__
-    auto hcommTensor = hcommUb.Get<uint8_t>();
+        auto hcommTensor = hcommUb.Get<uint8_t>();
 #else
-    auto hcommTensor = copyTensor;
+        auto hcommTensor = copyTensor;
 #endif
-    CamMoeCombineNormalLayered<DTYPE_RECV_X> op;
-    op.Init(roceContext, recvX, layeredPlan, xOut, workspace, data.layered, data.ownerCapacity, data.chunkPackets,
-            doorbellTensor, headTensor, expertBasesTensor, copyTensor, progressTensor, partialTensor, weightedTensor,
-            ownerRowTensor, hcommTensor);
-    op.Process();
+        CamMoeCombineNormalLayered<DTYPE_RECV_X> op;
+        op.Init(roceContext, recvX, layeredPlan, xOut, workspace, data.layered, data.ownerCapacity,
+                data.chunkPackets, doorbellTensor, headTensor, expertBasesTensor, copyTensor, progressTensor,
+                partialTensor, weightedTensor, ownerRowTensor, hcommTensor);
+        op.Process();
 #endif
+    }
 }
 
 #endif  // DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
