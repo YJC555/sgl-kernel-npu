@@ -35,7 +35,9 @@ def init_dist(local_rank: int, num_local_ranks: int):
 
     torch.set_default_dtype(torch.bfloat16)
     torch.set_default_device(device)
-    group = dist.new_group(list(range(world_size)))
+    # 直接复用默认 PG（init_process_group 建的 HCCL 通信域），避免多建一个同构
+    # new_group 导致多占一份 2*HCCL_BUFFSIZE+1MiB 的窗口显存
+    group = dist.group.WORLD
 
     return dist.get_rank(), dist.get_world_size(), group
 
