@@ -49,8 +49,8 @@ public:
         server_ = info_.epRankId / info_.ranksPerServer;
         localExperts_ = info_.moeExpertNum / info_.epWorldSize;
         const auto base = MakeWindowLayout(info_.moeExpertNum, info_.epWorldSize, info_.ranksPerServer, info_.serverNum,
-                                           info_.physicalRounds, info_.slotsPerServer, info_.recordStride,
-                                           info_.partialStride, info_.k, info_.isHybridDeployment != 0U);
+                                           info_.physicalRounds, info_.slotsPerServer, info_.recordStride, info_.k,
+                                           info_.h, info_.elementBytes, info_.isHybridDeployment != 0U);
         layout_ = MakeCombineWindowLayout(base, info_.serverNum, info_.ranksPerServer, localExperts_, ownerCapacity,
                                           info_.realMaxBs, info_.h, info_.elementBytes);
         comm_.Init(info_.epRankId, roceContext, hcommUb, info_.isHybridDeployment != 0U);

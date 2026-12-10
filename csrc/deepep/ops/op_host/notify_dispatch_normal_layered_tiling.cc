@@ -161,8 +161,8 @@ static ge::graphStatus NotifyTiling(gert::TilingContext *c)
     uint64_t partialBytes = 0, partialStride = 0, serverPairs = 0, dispatchBatchStride = 0, dispatchWindowBytes = 0;
     uint64_t packetMetaBytes = 0, tokenOffset = 0, tokenBytes = 0, memberOffset = 0, memberBytes = 0;
     uint64_t routeOffset = 0;
-    uint64_t partialLanes = 0, localPartialWindowBytes = 0, returnLanes = 0, returnPartialWindowBytes = 0;
-    uint64_t rankPairs = 0, stateLaneStride = 0, stateLanes = 0, stateWindowBytes = 0;
+    uint64_t localPartialWindowBytes = 0, returnPartialWindowBytes = 0;
+    uint64_t rankPairs = 0, stateLaneStride = 0, stateLanes = 0, stateWindowBytes = 0, ownerCapacity = 0;
     const bool windowArithmetic =
         MulFits(static_cast<uint64_t>(hidden), 2U, hiddenBytes) &&
         MulFits(static_cast<uint64_t>(k), sizeof(CamMoeLayered::DispatchTopkRouteRecord), routeBytes) &&
@@ -178,9 +178,11 @@ static ge::graphStatus NotifyTiling(gert::TilingContext *c)
         AddFits(memberOffset, memberBytes, dispatchBatchStride) && Align32(dispatchBatchStride, dispatchBatchStride) &&
         MulFits(serversU, 2U, dispatchWindowBytes) &&
         MulFits(dispatchWindowBytes, dispatchBatchStride, dispatchWindowBytes) && MulFits(ranksU, ranksU, rankPairs) &&
-        MulFits(rankPairs, serverPairs, partialLanes) && MulFits(partialLanes, slotsU, partialLanes) &&
-        MulFits(partialLanes, partialStride, localPartialWindowBytes) && MulFits(ranksU, serverPairs, returnLanes) &&
-        MulFits(returnLanes, slotsU, returnLanes) && MulFits(returnLanes, partialStride, returnPartialWindowBytes) &&
+        MulFits(worldU, slotsU, ownerCapacity) && MulFits(ownerCapacity, static_cast<uint64_t>(k), ownerCapacity) &&
+        CamMoeLayeredHost::CombineOverlayReserveBytesChecked(serversU, ranksU, expertsU / worldU, ownerCapacity, slotsU,
+                                                             static_cast<uint64_t>(hidden), 2U,
+                                                             localPartialWindowBytes) &&
+        (returnPartialWindowBytes = 0U, true) &&
         AddFits(16ULL + CamMoeLayered::DispatchMaxChunks(static_cast<uint32_t>(slotsU),
                                                          static_cast<uint32_t>(recordStride)),
                 rankPairs, stateLaneStride) &&
@@ -243,7 +245,7 @@ static ge::graphStatus NotifyTiling(gert::TilingContext *c)
     l.isHybridDeployment = Mc2TilingUtils::IsHybridDeployment() ? 1U : 0U;
     OP_TILING_CHECK(
         !CamMoeLayeredHost::ValidWindowInputArithmetic(l.moeExpertNum, l.epWorldSize, l.ranksPerServer, servers, rounds,
-                                                       slots, k, recordStride, partialStride),
+                                                       slots, k, recordStride, static_cast<uint64_t>(hidden), 2U),
         OP_LOGE(n, "normal layered window arithmetic overflows"), return GRAPH_FAILED);
     const uint64_t controlStride = CamMoeLayered::AlignUp64(
         CamMoeLayered::AllRoundCountPayloadBytes(rounds, static_cast<uint32_t>(expertsU / serversU)),
@@ -254,7 +256,7 @@ static ge::graphStatus NotifyTiling(gert::TilingContext *c)
     l.partialStride = static_cast<uint32_t>(partialStride);
     l.controlStride = static_cast<uint32_t>(controlStride);
     auto w = CamMoeLayered::MakeWindowLayout(l.moeExpertNum, l.epWorldSize, l.ranksPerServer, servers, rounds, slots,
-                                             l.recordStride, l.partialStride, l.k, l.isHybridDeployment != 0U);
+                                             l.recordStride, l.k, l.h, l.elementBytes, l.isHybridDeployment != 0U);
     l.totalWinSize = Mc2TilingUtils::GetMaxWindowSize();
     OP_TILING_CHECK(!CamMoeLayeredHost::ValidWindowLayout(w, worldU, serversU, ranksU, roundsU) ||
                         w.dispatchPayloadCapacity != dispatchWindowBytes ||

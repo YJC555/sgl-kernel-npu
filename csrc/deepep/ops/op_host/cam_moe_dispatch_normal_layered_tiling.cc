@@ -156,7 +156,7 @@ static ge::graphStatus CamMoeDispatchNormalLayeredTiling(gert::TilingContext *co
     l.partialStride = CamMoeLayered::PartialRecordStride(l.h, l.elementBytes);
     OP_TILING_CHECK(!CamMoeLayeredHost::ValidWindowInputArithmetic(l.moeExpertNum, l.epWorldSize, l.ranksPerServer,
                                                                    l.serverNum, l.physicalRounds, l.slotsPerServer, l.k,
-                                                                   l.recordStride, l.partialStride),
+                                                                   l.recordStride, l.h, l.elementBytes),
                     OP_LOGE(node, "normal-layered dispatch window arithmetic overflows"), return GRAPH_FAILED);
     const uint64_t controlStride = CamMoeLayered::AlignUp64(
         CamMoeLayered::AllRoundCountPayloadBytes(l.physicalRounds, l.moeExpertNum / l.serverNum),
@@ -165,8 +165,8 @@ static ge::graphStatus CamMoeDispatchNormalLayeredTiling(gert::TilingContext *co
                     OP_LOGE(node, "normal-layered dispatch control stride overflow"), return GRAPH_FAILED);
     l.controlStride = static_cast<uint32_t>(controlStride);
     const auto window = CamMoeLayered::MakeWindowLayout(l.moeExpertNum, l.epWorldSize, l.ranksPerServer, l.serverNum,
-                                                        l.physicalRounds, l.slotsPerServer, l.recordStride,
-                                                        l.partialStride, l.k, l.isHybridDeployment != 0U);
+                                                        l.physicalRounds, l.slotsPerServer, l.recordStride, l.k, l.h,
+                                                        l.elementBytes, l.isHybridDeployment != 0U);
     l.totalWinSize = Mc2TilingUtils::GetMaxWindowSize();
     const uint64_t maxProxyRank =
         (static_cast<uint64_t>(l.serverNum) - 1U) * l.ranksPerServer + (l.ranksPerServer - 1U);

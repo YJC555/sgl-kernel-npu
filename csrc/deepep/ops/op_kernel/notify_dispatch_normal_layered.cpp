@@ -124,7 +124,8 @@ public:
         DrainPoint(102U, info.epRankId);
         layout_ = CamMoeLayered::MakeWindowLayout(
             info_.moeExpertNum, info_.epWorldSize, info_.ranksPerServer, info_.serverNum, info_.physicalRounds,
-            info_.slotsPerServer, info_.recordStride, info_.partialStride, info_.k, info_.isHybridDeployment != 0U);
+            info_.slotsPerServer, info_.recordStride, info_.k, info_.h, info_.elementBytes,
+            info_.isHybridDeployment != 0U);
         countSlice_ = info_.physicalRounds * info_.serverNum * expertsPerServer_;
         packetSlice_ = info_.physicalRounds * info_.serverNum;
         countSlicePadded_ = AlignWorkspaceElements(countSlice_);

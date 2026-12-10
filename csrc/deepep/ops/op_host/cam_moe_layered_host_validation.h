@@ -48,17 +48,60 @@ inline bool AlignCombineFlagFits(uint64_t value, uint64_t &result)
     return true;
 }
 
+// Overflow-checked mirror of CamMoeLayered::CombineOverlayReserveBytes: the
+// Combine overlay extent at the maximum possible owner capacity
+// (world * maxBs * topk), measured from base.partialOffset. This is the single
+// host-side derivation of WindowLayout::localPartialBytes; it is intentionally
+// free of the uint32 cap that guards the real Combine window.
+inline bool CombineOverlayReserveBytesChecked(uint64_t serverNum, uint64_t ranksPerServer, uint64_t localExperts,
+                                              uint64_t ownerCapacity, uint64_t maxBs, uint64_t hidden,
+                                              uint64_t elementBytes, uint64_t &reserveBytes)
+{
+    uint64_t ownerStride = 0U, ownerBytes = 0U, expertStride = 0U, expertBytes = 0U;
+    uint64_t partialStride = 0U, partialBytes = 0U, cursor = 0U, flags = 0U;
+    if (!MulFits(hidden, elementBytes, ownerStride) || !Align32Fits(ownerStride, ownerStride) ||
+        !MulFits(ownerCapacity, ownerStride, ownerBytes) || !AddFits(cursor, ownerBytes, cursor) ||
+        !Align32Fits(cursor, cursor) || !AddFits(localExperts, 1U, expertStride) ||
+        !MulFits(expertStride, sizeof(uint32_t), expertStride) || !Align32Fits(expertStride, expertStride) ||
+        !MulFits(ranksPerServer, expertStride, expertBytes) || !AddFits(cursor, expertBytes, cursor) ||
+        !Align32Fits(cursor, cursor) || !MulFits(hidden, sizeof(float), partialStride) ||
+        !Align32Fits(partialStride, partialStride) || !MulFits(serverNum, maxBs, partialBytes) ||
+        !MulFits(partialBytes, partialStride, partialBytes) || !AddFits(cursor, partialBytes, cursor) ||
+        !Align32Fits(cursor, cursor) || !AddFits(cursor, partialBytes, cursor) || !Align32Fits(cursor, cursor)) {
+        return false;
+    }
+    const uint64_t flagCounts[8] = {ranksPerServer, ranksPerServer, serverNum, serverNum,
+                                    serverNum,      serverNum,      serverNum, serverNum};
+    for (uint64_t count : flagCounts) {
+        if (!AlignCombineFlagFits(cursor, cursor) || !MulFits(count, CamMoeLayered::COMBINE_FLAG_STRIDE, flags) ||
+            !AddFits(cursor, flags, cursor)) {
+            return false;
+        }
+    }
+    if (!AlignCombineFlagFits(cursor, cursor)) return false;
+    reserveBytes = cursor;
+    return true;
+}
+
 inline bool ValidWindowInputArithmetic(uint64_t expertNum, uint64_t world, uint64_t ranks, uint64_t servers,
                                        uint64_t rounds, uint64_t slots, uint64_t topk, uint64_t recordStride,
-                                       uint64_t partialStride)
+                                       uint64_t hidden, uint64_t elementBytes)
 {
     if (world == 0U || ranks == 0U || servers == 0U || rounds == 0U || slots == 0U || recordStride == 0U ||
-        partialStride == 0U || expertNum == 0U || expertNum % world != 0U || expertNum % servers != 0U)
+        hidden == 0U || elementBytes == 0U || expertNum == 0U || expertNum % world != 0U || expertNum % servers != 0U)
         return false;
 
     uint64_t topology = 0U, expertsPerServer = expertNum / servers;
     if (!MulFits(servers, ranks, topology) || topology != world || expertsPerServer % ranks != 0U) return false;
     const uint64_t localExperts = expertsPerServer / ranks;
+
+    // The Window reserves Combine's worst-case overlay, evaluated at the
+    // maximum owner capacity (world * maxBs * topk rows).
+    uint64_t ownerCapacity = 0U, combineReserve = 0U;
+    if (!MulFits(world, slots, ownerCapacity) || !MulFits(ownerCapacity, topk, ownerCapacity) ||
+        !CombineOverlayReserveBytesChecked(servers, ranks, localExperts, ownerCapacity, slots, hidden, elementBytes,
+                                           combineReserve))
+        return false;
 
     uint64_t countRow = 0U, countPayload = 0U, basePayload = 0U;
     uint64_t controlStride = 0U, baseAckStride = 0U, laneCount = 0U;
@@ -81,7 +124,6 @@ inline bool ValidWindowInputArithmetic(uint64_t expertNum, uint64_t world, uint6
     uint64_t dispatchMemberMetaBytes = 0U;
     uint64_t dispatchFanoutLanes = 0U;
     uint64_t dispatchFanoutBytes = 0U, pipelineFlagBytes = 0U;
-    uint64_t partialBytes = 0U, returnPartialBytes = 0U;
     uint64_t stateLaneStride = 0U, stateBytes = 0U;
     if (!MulFits(servers, rounds, proxyStride) || !MulFits(proxyStride, localExperts, proxyStride) ||
         !MulFits(proxyStride, sizeof(int32_t), proxyStride) || !AlignCacheLineFits(proxyStride, proxyStride) ||
@@ -113,12 +155,7 @@ inline bool ValidWindowInputArithmetic(uint64_t expertNum, uint64_t world, uint6
         !AddFits(CamMoeLayered::DispatchMaxChunks(static_cast<uint32_t>(slots), static_cast<uint32_t>(recordStride)),
                  2U, pipelineFlagBytes) ||
         !MulFits(pipelineFlagBytes, dispatchFanoutLanes, pipelineFlagBytes) ||
-        !MulFits(pipelineFlagBytes, sizeof(uint64_t), pipelineFlagBytes) || !MulFits(ranks, ranks, partialBytes) ||
-        !MulFits(partialBytes, servers, partialBytes) || !MulFits(partialBytes, servers, partialBytes) ||
-        !MulFits(partialBytes, slots, partialBytes) || !MulFits(partialBytes, partialStride, partialBytes) ||
-        !MulFits(ranks, servers, returnPartialBytes) || !MulFits(returnPartialBytes, servers, returnPartialBytes) ||
-        !MulFits(returnPartialBytes, slots, returnPartialBytes) ||
-        !MulFits(returnPartialBytes, partialStride, returnPartialBytes) || !MulFits(ranks, ranks, stateLaneStride) ||
+        !MulFits(pipelineFlagBytes, sizeof(uint64_t), pipelineFlagBytes) || !MulFits(ranks, ranks, stateLaneStride) ||
         !AddFits(
             stateLaneStride,
             16ULL + CamMoeLayered::DispatchMaxChunks(static_cast<uint32_t>(slots), static_cast<uint32_t>(recordStride)),
@@ -247,31 +284,12 @@ inline bool ValidCombineWindowArithmetic(uint64_t baseOffset, uint64_t serverNum
                                          uint64_t localExperts, uint64_t ownerCapacity, uint64_t maxBs, uint64_t hidden,
                                          uint64_t elementBytes, uint64_t &requiredBytes)
 {
-    uint64_t ownerStride = 0U, ownerBytes = 0U, expertStride = 0U, expertBytes = 0U;
-    uint64_t partialStride = 0U, partialBytes = 0U, cursor = baseOffset;
-    uint64_t flags = 0U;
-    if (!MulFits(hidden, elementBytes, ownerStride) || !Align32Fits(ownerStride, ownerStride) ||
-        !MulFits(ownerCapacity, ownerStride, ownerBytes) || !AddFits(cursor, ownerBytes, cursor) ||
-        !Align32Fits(cursor, cursor) || !AddFits(localExperts, 1U, expertStride) ||
-        !MulFits(expertStride, sizeof(uint32_t), expertStride) || !Align32Fits(expertStride, expertStride) ||
-        expertStride > std::numeric_limits<uint32_t>::max() || !MulFits(ranksPerServer, expertStride, expertBytes) ||
-        !AddFits(cursor, expertBytes, cursor) || !Align32Fits(cursor, cursor) ||
-        !MulFits(hidden, sizeof(float), partialStride) || !Align32Fits(partialStride, partialStride) ||
-        !MulFits(serverNum, maxBs, partialBytes) || !MulFits(partialBytes, partialStride, partialBytes) ||
-        partialBytes > std::numeric_limits<uint32_t>::max() || !AddFits(cursor, partialBytes, cursor) ||
-        !Align32Fits(cursor, cursor) || !AddFits(cursor, partialBytes, cursor) || !Align32Fits(cursor, cursor)) {
+    uint64_t overlay = 0U;
+    if (!CombineOverlayReserveBytesChecked(serverNum, ranksPerServer, localExperts, ownerCapacity, maxBs, hidden,
+                                           elementBytes, overlay) ||
+        !AddFits(baseOffset, overlay, requiredBytes)) {
         return false;
     }
-    const uint64_t flagCounts[8] = {ranksPerServer, ranksPerServer, serverNum, serverNum,
-                                    serverNum,      serverNum,      serverNum, serverNum};
-    for (uint64_t count : flagCounts) {
-        if (!AlignCombineFlagFits(cursor, cursor) || !MulFits(count, CamMoeLayered::COMBINE_FLAG_STRIDE, flags) ||
-            !AddFits(cursor, flags, cursor)) {
-            return false;
-        }
-    }
-    if (!AlignCombineFlagFits(cursor, cursor)) return false;
-    requiredBytes = cursor;
     return requiredBytes <= std::numeric_limits<uint32_t>::max();
 }
 

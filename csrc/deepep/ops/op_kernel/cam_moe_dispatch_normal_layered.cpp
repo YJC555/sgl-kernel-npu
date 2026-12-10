@@ -44,8 +44,8 @@ public:
         localExperts_ = info_.moeExpertNum / info_.epWorldSize;
         expertsPerServer_ = localExperts_ * info_.ranksPerServer;
         layout_ = MakeWindowLayout(info_.moeExpertNum, info_.epWorldSize, info_.ranksPerServer, info_.serverNum,
-                                   info_.physicalRounds, info_.slotsPerServer, info_.recordStride, info_.partialStride,
-                                   info_.k, info_.isHybridDeployment != 0U);
+                                   info_.physicalRounds, info_.slotsPerServer, info_.recordStride, info_.k, info_.h,
+                                   info_.elementBytes, info_.isHybridDeployment != 0U);
         comm_.Init(info_.epRankId, roceContext, hcommUb, info_.isHybridDeployment != 0U);
         localOut_ = (__gm__ uint8_t *)comm_.WindowOut(info_.epRankId);
         epoch_ = static_cast<uint64_t>(header_->epochLo) | (static_cast<uint64_t>(header_->epochHi) << 32U);
