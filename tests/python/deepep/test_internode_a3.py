@@ -33,7 +33,7 @@ from utils import (
     per_token_cast_back,
 )
 
-MAX_BATCH_SIZE = 8192
+MAX_BATCH_SIZE = 4096
 
 # A3 硬件拓扑: 2 节点 x 16 卡
 A3_LOCAL_RANKS = 16
