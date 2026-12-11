@@ -645,7 +645,12 @@ CAM_MOE_LAYERED_INLINE WindowLayout MakeWindowLayout(uint32_t expertNum, uint32_
     // The Combine overlay is dynamic: no worst-case reserve is carved out here.
     // combine tiling rejects a call only when partialOffset + the exact overlay
     // exceeds the registered window capacity.
-    l.partialOffset = AlignUp64(l.stateOffset + stateBytes);
+    // Align to COMBINE_FLAG_STRIDE (64), not the 32-byte ALIGN_BYTES default:
+    // the Combine overlay's flag lanes require 64-byte alignment, and the
+    // host-side mirror (CombineOverlayReserveBytesChecked) computes relative
+    // offsets; a 32-aligned base would shift the absolute 64-align boundaries
+    // and make the mirror disagree with MakeCombineWindowLayout by 32 bytes.
+    l.partialOffset = AlignUp64(l.stateOffset + stateBytes, COMBINE_FLAG_STRIDE);
     l.localPartialBytes = 0U;
     l.returnPartialOffset = AlignUp64(l.partialOffset + l.localPartialBytes);
     l.returnPartialBytes = 0U;
