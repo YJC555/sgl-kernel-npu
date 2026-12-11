@@ -48,11 +48,12 @@ inline bool AlignCombineFlagFits(uint64_t value, uint64_t &result)
     return true;
 }
 
-// Overflow-checked mirror of CamMoeLayered::CombineOverlayReserveBytes: the
-// Combine overlay extent at the maximum possible owner capacity
-// (world * maxBs * topk), measured from base.partialOffset. This is the single
-// host-side derivation of WindowLayout::localPartialBytes; it is intentionally
-// free of the uint32 cap that guards the real Combine window.
+// Overflow-checked derivation of the Combine overlay extent (ownerStage ->
+// expertBase -> proxyPartial -> sourcePartial -> 8 flag lanes) measured from
+// base.partialOffset, mirroring CamMoeLayered::MakeCombineWindowLayout. It is
+// evaluated with the exact runtime owner capacity and intentionally free of the
+// uint32 cap that guards the real Combine window. The window no longer reserves
+// a worst-case overlay; this function only guards the runtime overlay arithmetic.
 inline bool CombineOverlayReserveBytesChecked(uint64_t serverNum, uint64_t ranksPerServer, uint64_t localExperts,
                                               uint64_t ownerCapacity, uint64_t maxBs, uint64_t hidden,
                                               uint64_t elementBytes, uint64_t &reserveBytes)
@@ -94,14 +95,6 @@ inline bool ValidWindowInputArithmetic(uint64_t expertNum, uint64_t world, uint6
     uint64_t topology = 0U, expertsPerServer = expertNum / servers;
     if (!MulFits(servers, ranks, topology) || topology != world || expertsPerServer % ranks != 0U) return false;
     const uint64_t localExperts = expertsPerServer / ranks;
-
-    // The Window reserves Combine's worst-case overlay, evaluated at the
-    // maximum owner capacity (world * maxBs * topk rows).
-    uint64_t ownerCapacity = 0U, combineReserve = 0U;
-    if (!MulFits(world, slots, ownerCapacity) || !MulFits(ownerCapacity, topk, ownerCapacity) ||
-        !CombineOverlayReserveBytesChecked(servers, ranks, localExperts, ownerCapacity, slots, hidden, elementBytes,
-                                           combineReserve))
-        return false;
 
     uint64_t countRow = 0U, countPayload = 0U, basePayload = 0U;
     uint64_t controlStride = 0U, baseAckStride = 0U, laneCount = 0U;
@@ -271,10 +264,13 @@ inline bool ValidWindowLayout(const CamMoeLayered::WindowLayout &w, uint64_t wor
            w.dispatchPayloadOffset >= Moe::A5WindowLayout::kDataOffset &&
 #endif
            w.dispatchFanoutOffset >= dispatchPayloadEnd && w.dispatchPipelineFlagOffset >= dispatchFanoutEnd &&
-           w.partialOffset >= pipelineFlagEnd && w.returnPartialOffset >= partialEnd &&
-           w.stateOffset >= returnPartialEnd && w.requiredBytes >= stateEnd;
+           w.stateOffset >= pipelineFlagEnd && w.partialOffset >= stateEnd && w.returnPartialOffset >= partialEnd &&
+           w.requiredBytes >= returnPartialEnd;
 }
 
+// requiredBytes covers only the fixed static arena; the dynamic Combine overlay
+// is validated separately against the registered window capacity by combine
+// tiling. configuredBytes must therefore cover the static arena alone.
 inline bool ValidWindowCapacity(const CamMoeLayered::WindowLayout &w, uint64_t configuredBytes)
 {
     return configuredBytes != 0U && w.requiredBytes != 0U && w.requiredBytes <= configuredBytes;

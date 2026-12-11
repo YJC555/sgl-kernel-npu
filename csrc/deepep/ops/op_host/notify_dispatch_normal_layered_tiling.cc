@@ -162,7 +162,7 @@ static ge::graphStatus NotifyTiling(gert::TilingContext *c)
     uint64_t packetMetaBytes = 0, tokenOffset = 0, tokenBytes = 0, memberOffset = 0, memberBytes = 0;
     uint64_t routeOffset = 0;
     uint64_t localPartialWindowBytes = 0, returnPartialWindowBytes = 0;
-    uint64_t rankPairs = 0, stateLaneStride = 0, stateLanes = 0, stateWindowBytes = 0, ownerCapacity = 0;
+    uint64_t rankPairs = 0, stateLaneStride = 0, stateLanes = 0, stateWindowBytes = 0;
     const bool windowArithmetic =
         MulFits(static_cast<uint64_t>(hidden), 2U, hiddenBytes) &&
         MulFits(static_cast<uint64_t>(k), sizeof(CamMoeLayered::DispatchTopkRouteRecord), routeBytes) &&
@@ -178,11 +178,6 @@ static ge::graphStatus NotifyTiling(gert::TilingContext *c)
         AddFits(memberOffset, memberBytes, dispatchBatchStride) && Align32(dispatchBatchStride, dispatchBatchStride) &&
         MulFits(serversU, 2U, dispatchWindowBytes) &&
         MulFits(dispatchWindowBytes, dispatchBatchStride, dispatchWindowBytes) && MulFits(ranksU, ranksU, rankPairs) &&
-        MulFits(worldU, slotsU, ownerCapacity) && MulFits(ownerCapacity, static_cast<uint64_t>(k), ownerCapacity) &&
-        CamMoeLayeredHost::CombineOverlayReserveBytesChecked(serversU, ranksU, expertsU / worldU, ownerCapacity, slotsU,
-                                                             static_cast<uint64_t>(hidden), 2U,
-                                                             localPartialWindowBytes) &&
-        (returnPartialWindowBytes = 0U, true) &&
         AddFits(16ULL + CamMoeLayered::DispatchMaxChunks(static_cast<uint32_t>(slotsU),
                                                          static_cast<uint32_t>(recordStride)),
                 rankPairs, stateLaneStride) &&

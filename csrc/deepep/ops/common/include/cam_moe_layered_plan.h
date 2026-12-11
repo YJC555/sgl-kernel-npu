@@ -553,41 +553,17 @@ CAM_MOE_LAYERED_INLINE constexpr uint64_t PhaseFlagOffset(const WindowLayout &l,
            ((targetServer * serverNum + sourceServer) * l.stateLaneStride + static_cast<uint32_t>(phase)) *
                sizeof(uint64_t);
 }
-// Worst-case Combine overlay extent measured from base.partialOffset.
-// MakeCombineWindowLayout re-lays ownerStage -> expertBase -> proxyPartial ->
-// sourcePartial -> 8 flag lanes starting at base.partialOffset and never reads
-// localPartialBytes/returnPartialBytes, so the Window reserve has to keep
-// stateOffset beyond this extent under the largest Combine owner capacity the
-// op may be invoked with (worldSize * maxBs * topk rows).
-CAM_MOE_LAYERED_INLINE uint64_t CombineOverlayReserveBytes(uint32_t serverNum, uint32_t ranksPerServer,
-                                                                     uint32_t localExperts, uint32_t ownerCapacity,
-                                                                     uint32_t maxBs, uint32_t hidden,
-                                                                     uint32_t elementBytes)
-{
-    const uint64_t ownerStageStride = AlignUp64(static_cast<uint64_t>(hidden) * elementBytes);
-    uint64_t cursor = AlignUp64(static_cast<uint64_t>(ownerCapacity) * ownerStageStride);
-    const uint64_t expertBaseStride = AlignUp64((static_cast<uint64_t>(localExperts) + 1U) * sizeof(uint32_t));
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(ranksPerServer) * expertBaseStride);
-    const uint64_t partialStride = AlignUp64(static_cast<uint64_t>(hidden) * sizeof(float));
-    const uint64_t partialBytes = static_cast<uint64_t>(serverNum) * maxBs * partialStride;
-    cursor = AlignUp64(cursor + partialBytes);
-    cursor = AlignUp64(cursor + partialBytes, COMBINE_FLAG_STRIDE);
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(ranksPerServer) * COMBINE_FLAG_STRIDE, COMBINE_FLAG_STRIDE);
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(ranksPerServer) * COMBINE_FLAG_STRIDE, COMBINE_FLAG_STRIDE);
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(serverNum) * COMBINE_FLAG_STRIDE, COMBINE_FLAG_STRIDE);
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(serverNum) * COMBINE_FLAG_STRIDE, COMBINE_FLAG_STRIDE);
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(serverNum) * COMBINE_FLAG_STRIDE, COMBINE_FLAG_STRIDE);
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(serverNum) * COMBINE_FLAG_STRIDE, COMBINE_FLAG_STRIDE);
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(serverNum) * COMBINE_FLAG_STRIDE, COMBINE_FLAG_STRIDE);
-    cursor = AlignUp64(cursor + static_cast<uint64_t>(serverNum) * COMBINE_FLAG_STRIDE, COMBINE_FLAG_STRIDE);
-    return AlignUp64(cursor, COMBINE_FLAG_STRIDE);
-}
 CAM_MOE_LAYERED_INLINE WindowLayout MakeWindowLayout(uint32_t expertNum, uint32_t worldSize, uint32_t ranksPerServer,
                                                      uint32_t serverNum, uint32_t rounds, uint32_t slots,
                                                      uint32_t recordStride, uint32_t topk, uint32_t hidden,
                                                      uint32_t elementBytes, bool hybridDeployment = false)
 {
     WindowLayout l{};
+    // recordStride already encodes hidden * elementBytes; the raw values are
+    // retained in the signature for the Combine overlay layout and for callers
+    // that mirror this arithmetic.
+    (void)hidden;
+    (void)elementBytes;
     const uint32_t expertsPerServer = expertNum / serverNum;
     l.controlStride = AlignUp64(AllRoundCountPayloadBytes(rounds, expertsPerServer), CACHE_LINE_ISOLATION_BYTES);
     l.baseAckStride = AlignUp64(AllRoundBasePayloadBytes(rounds, expertsPerServer), CACHE_LINE_ISOLATION_BYTES);
@@ -656,24 +632,27 @@ CAM_MOE_LAYERED_INLINE WindowLayout MakeWindowLayout(uint32_t expertNum, uint32_
     l.dispatchPipelineFlagOffset = AlignUp64(l.dispatchFanoutOffset + l.dispatchFanoutBytes);
     l.dispatchPipelineFlagBytes = static_cast<uint64_t>(serverNum) * ranksPerServer *
                                   (static_cast<uint64_t>(l.dispatchMaxChunks) + 2U) * sizeof(uint64_t);
-    l.partialOffset = AlignUp64(l.dispatchPipelineFlagOffset + l.dispatchPipelineFlagBytes);
-    // Combine re-lays its overlay from partialOffset, so reserve its worst-case
-    // extent here: this is what keeps stateOffset outside the Combine window.
-    // The previous world^2 coefficient reserved ~14 GiB although Combine never
-    // reads these ranges; the overlay-bound reserve drops the window to the
-    // actual Combine ceiling (~1.8 GiB for the A3 profile).
-    const uint32_t maxOwnerCapacity =
-        static_cast<uint32_t>(static_cast<uint64_t>(worldSize) * slots * topk);
-    l.localPartialBytes =
-        CombineOverlayReserveBytes(serverNum, ranksPerServer, localExperts, maxOwnerCapacity, slots, hidden, elementBytes);
-    l.returnPartialOffset = AlignUp64(l.partialOffset + l.localPartialBytes);
-    l.returnPartialBytes = 0U;
-    l.stateOffset = AlignUp64(l.returnPartialOffset + l.returnPartialBytes);
+    // State flags are fixed-size and always resident, so they live in the
+    // static arena right after the dispatch pipeline flags. Combine re-lays its
+    // overlay on top of partialOffset and grows upward with the exact runtime
+    // owner capacity, which must therefore sit above the whole static arena.
+    l.stateOffset = AlignUp64(l.dispatchPipelineFlagOffset + l.dispatchPipelineFlagBytes);
     l.stateLaneStride = 16U + static_cast<uint64_t>(ranksPerServer) * ranksPerServer + l.dispatchMaxChunks;
     // Flags are deliberately separate from payload. A receiver never treats
     // a record as readable until its phase flag reaches the matching epoch.
-    l.requiredBytes = AlignUp64(l.stateOffset + static_cast<uint64_t>(serverNum) * serverNum * rounds *
-                                                    l.stateLaneStride * sizeof(uint64_t));
+    const uint64_t stateBytes =
+        static_cast<uint64_t>(serverNum) * serverNum * rounds * l.stateLaneStride * sizeof(uint64_t);
+    // The Combine overlay is dynamic: no worst-case reserve is carved out here.
+    // combine tiling rejects a call only when partialOffset + the exact overlay
+    // exceeds the registered window capacity.
+    l.partialOffset = AlignUp64(l.stateOffset + stateBytes);
+    l.localPartialBytes = 0U;
+    l.returnPartialOffset = AlignUp64(l.partialOffset + l.localPartialBytes);
+    l.returnPartialBytes = 0U;
+    // requiredBytes is the fixed static arena size (excluding the Combine
+    // overlay), so the window capacity check never depends on a worst-case
+    // overlay that the actual call may not need.
+    l.requiredBytes = AlignUp64(l.returnPartialOffset + l.returnPartialBytes);
     return l;
 }
 

@@ -212,9 +212,14 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
     const auto combineWindow =
         CamMoeLayered::MakeCombineWindowLayout(window, l.serverNum, l.ranksPerServer, l.moeExpertNum / l.epWorldSize,
                                                data->ownerCapacity, l.maxBs, l.h, l.elementBytes);
+    // Static arena and the runtime-exact Combine overlay must both fit the
+    // registered window. combineWindow.requiredBytes already includes
+    // partialOffset, so it is the true dynamic footprint: this is the only
+    // capacity check that depends on the actual invocation, not on a
+    // worst-case reserve.
     OP_TILING_CHECK(
         combineWindow.requiredBytes != checkedCombineBytes || combineWindow.requiredBytes < window.partialOffset ||
-            combineWindow.requiredBytes > l.totalWinSize || combineWindow.requiredBytes > window.stateOffset ||
+            window.requiredBytes > l.totalWinSize || combineWindow.requiredBytes > l.totalWinSize ||
             combineWindow.ownerStageOffset % CamMoeLayered::ALIGN_BYTES != 0U ||
             combineWindow.expertBaseOffset % CamMoeLayered::ALIGN_BYTES != 0U ||
             combineWindow.expertBaseStride % CamMoeLayered::ALIGN_BYTES != 0U ||
@@ -231,7 +236,13 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
             combineWindow.serverFlagStageOffset % CamMoeLayered::COMBINE_FLAG_STRIDE != 0U ||
             combineWindow.sourceFlagStageOffset % CamMoeLayered::COMBINE_FLAG_STRIDE != 0U ||
             combineWindow.consumedFlagStageOffset % CamMoeLayered::COMBINE_FLAG_STRIDE != 0U,
-        OP_LOGE(node, "normal-layered combine window exceeds capacity or alignment"), return GRAPH_FAILED);
+        OP_LOGE(node,
+                "normal-layered combine window exceeds capacity or alignment "
+                "(requiredBytes=%lu combineBytes=%lu totalWinSize=%lu)",
+                static_cast<unsigned long>(window.requiredBytes),
+                static_cast<unsigned long>(combineWindow.requiredBytes),
+                static_cast<unsigned long>(l.totalWinSize)),
+        return GRAPH_FAILED);
     l.activeWindowBytes = combineWindow.requiredBytes;
     l.windowRequiredBytes = combineWindow.requiredBytes;
 
