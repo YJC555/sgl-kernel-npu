@@ -559,7 +559,7 @@ CAM_MOE_LAYERED_INLINE constexpr uint64_t PhaseFlagOffset(const WindowLayout &l,
 // localPartialBytes/returnPartialBytes, so the Window reserve has to keep
 // stateOffset beyond this extent under the largest Combine owner capacity the
 // op may be invoked with (worldSize * maxBs * topk rows).
-CAM_MOE_LAYERED_INLINE constexpr uint64_t CombineOverlayReserveBytes(uint32_t serverNum, uint32_t ranksPerServer,
+CAM_MOE_LAYERED_INLINE uint64_t CombineOverlayReserveBytes(uint32_t serverNum, uint32_t ranksPerServer,
                                                                      uint32_t localExperts, uint32_t ownerCapacity,
                                                                      uint32_t maxBs, uint32_t hidden,
                                                                      uint32_t elementBytes)
