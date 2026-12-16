@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>03 · 改了哪一行、为什么</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+h4{font-size:14px;margin:16px 0 6px;color:#b9c6da}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.warn{border-left:3px solid var(--warn);background:#1f1b10;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#e8dcc0}
+.small{font-size:12.5px;color:var(--muted)}
+details{margin:10px 0}
+summary{cursor:pointer;color:var(--acc)}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么（本页）</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <h3>本页跳转</h3>
+  <a href="#how">03.0 阅读模板</a>
+  <a href="#overview">03.1 改动总览</a>
+  <a href="#g1">G1 A3 入口</a>
+  <a href="#g2">G2 分层声明</a>
+  <a href="#g3">G3 workspace</a>
+  <a href="#g4">G4 窗口地址</a>
+  <a href="#g5">G5 发送前 flush</a>
+  <a href="#g6">G6 扇出目标</a>
+  <a href="#g7">G7 边界防护</a>
+  <a href="#g8">G8 combine 入口</a>
+  <a href="#g9">G9 诊断</a>
+  <a href="#g10">G10 构建与脚本</a>
+  <a href="#g11">G11 host A3 兼容</a>
+  <a href="#history">03.11 提交演化</a>
+  <a href="#stat">03.12 文件清单</a>
+</nav>
+<main>
+<h1>03 · 我的改动：每一处代码做什么、为什么这样设置</h1>
+<div class="sub">基线 <code>2020900</code> → HEAD <code>3cd5754</code> · 只列行为相关改动；纯注释与纯格式不单列</div>
+
+<h2 id="how">03.0 阅读模板</h2>
+<div class="note">
+每一组改动按同一模板展开：
+<b>① 位置</b>（文件/函数/行号）→ <b>② 代码</b>（当前实现）→ <b>③ 它做什么</b> → <b>④ 为什么必须是这个值/这个分支</b> → <b>⑤ 换成其他做法为什么不行</b>。
+“为什么不行”只给有代码、注释或运行日志支撑的理由；没有证据的写成“推断”。
+</div>
+
+<h2 id="overview">03.1 改动总览（11 组）</h2>
+<table>
+<tr><th style="width:46px">组</th><th style="width:210px">改动</th><th>一句话作用</th><th style="width:110px">性质</th></tr>
+<tr><td>G1</td><td>A3 入口与 A5 上下文隔离</td><td>让 A3 编译期进入 layered，运行期跳过只有 A5 才有的 engine context</td><td>主机侧</td></tr>
+<tr><td>G2</td><td>MC2 分层声明</td><td>跨机声明 <code>AlltoAll=level1:hierarchy</code>，只连同号卡</td><td>tiling</td></tr>
+<tr><td>G3</td><td>notify 16MB 系统 workspace</td><td>在计数区之前给 HCCL 留系统区，并检查 tiling 返回</td><td>tiling</td></tr>
+<tr><td>G4</td><td>A3 窗口地址</td><td>对端窗口改成 <code>remoteRes[rank]-&gt;windowsIn/Out</code></td><td>kernel 通信层</td></tr>
+<tr><td>G5</td><td>发送前 flush</td><td>把 AIV 写的 batch 用 DCCI 写回 GM，再交给 WQE</td><td>kernel 发送</td></tr>
+<tr><td>G6</td><td>扇出目标修正</td><td><code>sourceServer</code> → <code>sourceServer_</code>，只访问本节点同号 proxy</td><td>kernel 接收</td></tr>
+<tr><td>G7</td><td>member 边界防护</td><td><code>memberCount ≤ k</code>、<code>compactRows &lt; kMaxTopk</code>，非法项跳过</td><td>kernel 消费</td></tr>
+<tr><td>G8</td><td>combine 入口 key</td><td>声明 <code>TILING_KEY_IS(13000)</code>，与 tiling 对齐</td><td>kernel 入口</td></tr>
+<tr><td>G9</td><td>诊断体系</td><td><code>[ln-host]</code>/<code>[ln]</code> 逐跳探针 + 开启 <code>ASCENDC_DUMP</code></td><td>可观测性</td></tr>
+<tr><td>G10</td><td>构建与运行脚手架</td><td>ABI 解析、编译脚本、双机启动、测试用例</td><td>工程</td></tr>
+<tr><td>G11</td><td>host 上下文 A3 兼容</td><td>server 内无 UB_MEM link 时降级，不再中止</td><td>主机侧</td></tr>
+</table>
+
+<h2 id="g1">G1 · A3 入口与 A5 上下文隔离</h2>
+<p class="small">文件：<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/deep_ep.cpp#L98-L114">deep_ep.cpp</a>、<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/deep_ep.cpp#L126-L161">L126–161</a></p>
+<pre>const bool isA3OrA5 = soc_version == op::SocVersion::ASCEND910_93 ||
+                      soc_version == op::SocVersion::ASCEND950;
+if (isA3OrA5 &amp;&amp; std::getenv("DEEPEP_LAYERED_RANKS_PER_SERVER") != nullptr) {
+    const LayeredTopology topology = layered_topology(rank, num_ranks);
+    num_rdma_ranks = topology.server_num;
+    num_nvl_ranks  = topology.ranks_per_server;
+    layered_mode   = num_rdma_ranks &gt; 1;
+    if (layered_mode) layered_protocol = GetLayeredProtocol(soc_version);
+}
+
+const bool layeredEngineSoc = soc_version == op::SocVersion::ASCEND950;
+if (layered_mode &amp;&amp; layeredEngineSoc) {
+    // A5 only: hcomm engine context
+}</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>用环境变量 <code>DEEPEP_LAYERED_RANKS_PER_SERVER</code> 同时打开 A3/A5 的 layered；A5 额外创建 hcomm 引擎上下文，A3 跳过。</td></tr>
+<tr><td>为什么这样设置</td><td>A3 不创建 A5 的 hcomm 引擎上下文：<code>deep_ep.cpp</code> L134–135 只在 <code>ASCEND950</code> 时进入该块（<span class="tag t-ok">已证实</span>）。注释称 A3 无 <code>COMM_ENGINE_AIV</code> 后端、<code>HcclEngineCtxGet</code> 返回 <code>HCCL_E_PARA</code>（<span class="tag t-inf">推断：仅见代码注释，未见运行日志直接佐证</span>）。A3 的通信域由 op_host tiling 用 <code>Mc2CcTilingConfig</code> 声明 <code>AlltoAll=level1:hierarchy</code> + <code>AIV_ENGINE</code> 建立（dispatch tiling L69–72、notify tiling L95–109、combine tiling L71–74）；aclnn 把 HCCL server type 设为 <b>MTE</b>（notify aclnn L33–47、dispatch layered aclnn L21–23、combine layered aclnn L22–24）；kernel 用 <code>GetHcclContext</code> 取 <code>HcclOpResParam</code> 再读 <code>aiRMAInfo</code>（<code>cam_moe_layered_comm.h</code> L40、L46）（<span class="tag t-ok">已证实</span>）。<b>kernel 不调用 <code>Hccl&lt;AICPU&gt;::InitV2/SetCcTilingV2</code></b>；该写法只出现在 CCU/A5 的 <code>moe_distribute_*_ccu.h</code>（L137、L281–284）。</td></tr>
+<tr><td>为什么不能照搬 A5</td><td>在 A3 上调 <code>LayeredCommContextManager::Create</code> 会因 engine ctx 不可用失败；即使不失败，A3 kernel 也不读 hcomm channel。</td></tr>
+<tr><td>为什么不用另一个环境变量区分 A3/A5</td><td><code>soc_version</code> 已经是编译/运行期可靠信息；再加开关会出现“变量组合非法”的额外状态，无法验证。</td></tr>
+</table>
+
+<h2 id="g2">G2 · MC2 分层声明：<code>level1:hierarchy</code></h2>
+<p class="small">文件：<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_host/cam_moe_dispatch_normal_layered_tiling.cc#L60-L80">dispatch tiling L60–80</a>、combine tiling 同构、notify tiling <code>SetComm</code></p>
+<pre>const char *algConfig = crossServer ? "AlltoAll=level1:hierarchy"
+                                    : "AlltoAll=level0:fullmesh;level1:pairwise";
+AscendC::Mc2CcTilingConfig config(epGroup, 8U, algConfig);
+config.SetCommEngine(mc2tiling::AIV_ENGINE);
+int init = static_cast&lt;int&gt;(config.GetTiling(data-&gt;mc2InitTiling));
+int cc   = static_cast&lt;int&gt;(config.GetTiling(data-&gt;mc2CcTiling1));
+return (init != 0 || cc != 0) ? -1 : 0;</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>当 <code>serverNum &gt; 1</code> 时，告诉 HCCL 这是跨机分层：level1 用 hierarchy，仅在同号卡之间建链；单机仍用扁平声明。</td></tr>
+<tr><td>为什么必须这样</td><td>本场景只布线同号卡（rank r ↔ rank r+16）。扁平 <code>fullmesh/pairwise</code> 会让每张卡尝试连对端全部 16 张卡，不存在的链路只能等超时（注释记录为 120s）。</td></tr>
+<tr><td>为什么不能“先连上再忽略”</td><td>建链发生在 HCCL 初始化阶段，失败会阻塞整个通信域创建；kernel 还没开始执行，谈不上容错。</td></tr>
+<tr><td>为什么保留单机扁平分支</td><td>单机没有 level1 对端，hierarchy 没有意义；保持原声明可避免改变已有单机行为。</td></tr>
+<tr><td>为什么 A5/A3 都用 <code>AIV_ENGINE</code></td><td>声明的是 MC2 执行引擎；A3 的差异在“是否创建 hcomm 上下文”，不在这个 tiling 字符串。</td></tr>
+</table>
+
+<h2 id="g3">G3 · notify 的 16MB 系统 workspace 与返回值检查</h2>
+<p class="small">文件：<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_host/notify_dispatch_normal_layered_tiling.cc">notify tiling</a></p>
+<pre>constexpr uint64_t WORKSPACE_BYTES         = 16ULL * 1024ULL * 1024ULL;
+constexpr uint64_t SYSTEM_NEED_WORKSPACE   = 16ULL * 1024ULL * 1024ULL;
+
+int SetComm(..., bool crossServer) {
+    int init = static_cast&lt;int&gt;(c.GetTiling(d-&gt;mc2InitTiling));
+    int cc   = static_cast&lt;int&gt;(c.GetTiling(d-&gt;mc2CcTiling));
+    return (init != 0 || cc != 0) ? -1 : 0;
+}
+// workspace = SYSTEM_NEED_WORKSPACE + WORKSPACE_BYTES + ...</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>在 op 自己的计数区之前预留 16MB，作为 MC2/HCCL 的系统区；同时把两次 <code>GetTiling</code> 的返回值上抛。</td></tr>
+<tr><td>为什么必须预留</td><td>arch22 的 <code>SetA2RuntimeConfig</code> 同样在 workspace 头部留系统区；HCCL 按“头部系统区 + 后续用户区”计算偏移。不留会把计数区映射到 HCCL 的系统区上。</td></tr>
+<tr><td>为什么不能只把总 workspace 调大</td><td>问题不是总大小，而是<b>起始偏移</b>。只加大容量、保持计数区从 0 开始，仍然与系统区重叠。</td></tr>
+<tr><td>为什么必须检查返回值</td><td><code>GetTiling</code> 失败会留下半填的 tiling；kernel 仍会启动，最终报一个与根因无关的 HCCL 资源错误，排查成本极高。</td></tr>
+</table>
+
+<h2 id="g4">G4 · A3 窗口地址：必须用对端注册的 VA</h2>
+<p class="small">文件：<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_kernel/cam_moe_layered_comm.h#L74-L101">cam_moe_layered_comm.h L74–101</a></p>
+<pre>__aicore__ inline GM_ADDR GetBufferAddrByRankId(uint32_t rank) const
+{
+#ifdef __DAV_C310__
+    return (GM_ADDR)rdmaContext_-&gt;ipcBuffer[rank];
+#else
+    if (rank == rankId_) {
+        return (GM_ADDR)context_-&gt;localWindowsIn;
+    }
+    auto *relation =
+        (__gm__ HcclRankRelationResV2 *)context_-&gt;remoteRes[rank].nextDevicePtr;
+    return relation == nullptr ? (GM_ADDR)nullptr : (GM_ADDR)relation-&gt;windowsIn;
+#endif
+}</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>本 rank 的窗口直接取 <code>localWindowsIn/Out</code>；对端取 <code>remoteRes[rank]</code> 里 HCCL 发布的 <code>windowsIn/Out</code> 虚拟地址。</td></tr>
+<tr><td>基线怎么做的</td><td><code>GetBaseWindAddrByRankId(context_, rank, rankId_)</code>：按 rank 在基址上做偏移。<span class="tag t-ok">已证实：<code>git show 2020900:...comm.h</code></span></td></tr>
+<tr><td>为什么基线不对</td><td>每个 rank 的窗口是<b>各自注册</b>的 VA，不是一段连续数组。用“基址 + rank×大小”算出来的地址在本机可能可写，但不是对端 WQE 要写的那个 VA。</td></tr>
+<tr><td>为什么加空指针判断</td><td>对端关系未发布时 <code>nextDevicePtr</code> 为空；直接解引用会 trap，且 trap 点在 kernel 深处，难以定位。</td></tr>
+<tr><td>为什么不用 <code>localWindowsIn + rank*size</code></td><td>本地地址映射不到对端；RDMA 的 rkey/VA 必须来自对端注册表（<code>remoteRes</code>）。</td></tr>
+</table>
+
+<h2 id="g5">G5 · 发送前 <code>cacheWriteThrough</code>：让 NIC 看到 AIV 刚写的数据</h2>
+<p class="small">文件：<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp#L548-L575">dispatch L548–575</a>（提交 <code>3cd5754</code>）</p>
+<pre>const uint64_t bytes = DispatchBatchPayloadBytes(packets, members, info_.recordStride);
+if (bytes != 0U) {
+    // The AiRMA WQE sources the staged batch from GM, not from the AIV cache.
+    // Without an explicit flush the NIC can read the previous invocation's
+    // bytes for the member segment while the header ... still looks correct.
+#ifndef __DAV_C310__
+    cacheWriteThrough(batch, bytes);
+#endif
+    auto *remote = (__gm__ uint8_t *)comm_.WindowIn(rank) + DispatchPayloadAddress(layout_, ingress);
+    ...
+    WriteBatchRange(rank, remote, batch, static_cast&lt;uint32_t&gt;(bytes));
+}</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>在投递 WQE 前，把 <code>[batch, batch+bytes)</code> 从 AIV cache 写回 GM（DCCI）。</td></tr>
+<tr><td>为什么必须这样</td><td>AiRMA 的 WQE 由网卡从 <b>GM</b> 取源地址，不经过 AIV cache。AIV 刚写的 member 段若还在 cache 里，网卡读到的是上一轮的旧字节。</td></tr>
+<tr><td>为什么 header 看起来是对的</td><td>header 写得更早、更小，可能已被自然写回；member 是大块后写，最容易留在 cache。于是出现“header 对、member 错”的典型现象。</td></tr>
+<tr><td>为什么 <code>SyncAll</code>/<code>PipeBarrier</code> 不够</td><td>它们只保证 AIV 之间的执行顺序/流水，不保证 cache 写回 GM；网卡不是 AIV 流水的一部分。</td></tr>
+<tr><td>为什么不用整窗 flush</td><td>整窗是 GB 级，代价不可接受且会干扰其他 rank 的数据；只 flush 本次发送的 <code>bytes</code> 即可。</td></tr>
+<tr><td>当前状态</td><td><span class="tag t-tbd">待验证</span> 已提交 <code>3cd5754</code>，尚未运行验证。</td></tr>
+</table>
+
+<h2 id="g6">G6 · owner 扇出目标：<code>sourceServer_</code> 而不是 <code>sourceServer</code></h2>
+<p class="small">文件：<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp#L926-L937">dispatch L926–937</a>（提交 <code>183b654</code>）</p>
+<pre>// The payload of every source server is fanned into the same-node proxy
+// rank of this server (sourceServer_ * ranksPerServer + proxy); only the
+// metadata is copied across servers. Using sourceServer here resolves to
+// a peer on the remote node, so the following LoadPeerBytes would be an
+// MTE access to cross-device memory (507035).
+const uint32_t proxyRank = sourceServer_ * info_.ranksPerServer + proxy;
+auto *proxyBatch = (__gm__ uint8_t *)comm_.WindowIn(proxyRank) +
+                   DispatchPayloadAddress(layout_, ingress);</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>从“本 server 的同号 proxy 卡”窗口读 payload；<code>sourceServer_</code> 是本 server 编号，<code>sourceServer</code> 是数据来源 server。</td></tr>
+<tr><td>为什么这样设置</td><td>跨机只搬元数据，payload 已经由各源 server 的 proxy 卡落到本节点同号卡。owner 要读的是<b>本节点</b>的窗口。</td></tr>
+<tr><td>用 <code>sourceServer</code> 会怎样</td><td>拼出对端节点的 rank，<code>LoadPeerBytes</code> 变成对跨设备地址的 MTE 访问，直接触发 507035（vector core exception）。</td></tr>
+<tr><td>为什么不在本地再转发一份 payload</td><td>多一次全量拷贝，且需要额外的窗口与同步；现有设计已经让 proxy 卡拿到 payload，直接读即可。</td></tr>
+</table>
+
+<h2 id="g7">G7 · member 边界：<code>memberCount ≤ k</code> 与 <code>compactRows &lt; kMaxTopk</code></h2>
+<p class="small">文件：<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp#L1247-L1264">dispatch L1247–1264</a>、<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp#L1336-L1341">L1336–1341</a></p>
+<pre>if (memberCount == 0U) return;
+// 一个 token 对一个目标 server 最多贡献 k 个 member。超出说明元数据已被
+// 破坏，继续解析会把 compactRows 写越界（vector core exception）。
+if (memberCount &gt; info_.k) {
+    if (dbgBad_ &lt; kDebugPacketLines) {
+        DXLOG("[ln] dx badmc ... mc=%u k=%u\n", memberCount, info_.k);
+        ++dbgBad_;
+    }
+    return;
+}
+uint32_t compactRows[kMaxTopk];
+...
+if (localMemberCount &gt;= kMaxTopk) return;   // 上限保护</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>在解析 member 之前检查数量上界；在收集行号时再检查 <code>compactRows</code> 的容量上界；命中时只打一条 <code>badmc/badrow</code> 并跳过。</td></tr>
+<tr><td>为什么必须这样</td><td>member 段一旦被写坏（见 G5），<code>memberCount</code> 可能是任意值；继续按它循环会写穿 <code>compactRows[16]</code>，异常发生在消费侧，看起来却像传输问题。</td></tr>
+<tr><td>为什么不直接断言退出</td><td>单条坏元数据不应让整轮训练崩掉；跳过并留下证据，才能继续观察后续链路。</td></tr>
+<tr><td>为什么上界是 <code>k</code></td><td>一个 token 的 top-k 是 k，命中的专家去重后仍 ≤ k；这是协议不变量，超过即为元数据损坏。</td></tr>
+<tr><td>当前状态</td><td><span class="tag t-tbd">待验证</span> 随 <code>3cd5754</code> 提交，尚未运行验证。</td></tr>
+</table>
+
+<h2 id="g8">G8 · combine 入口 <code>TILING_KEY_IS(13000)</code></h2>
+<p class="small">文件：<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_kernel/cam_moe_combine_normal_layered.cpp#L716-L740">combine kernel L716 起</a></p>
+<pre>// Must match SetTilingKey(13000U) in cam_moe_combine_normal_layered_tiling.cc.
+// Declaring the key here is what makes the op compiler emit the _13000
+// funcEntry; without it only the default key-0 entry is generated.
+if (TILING_KEY_IS(13000U)) {
+    ...
+}</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>在 kernel 侧声明与 tiling 相同的 key，编译器才会生成 <code>_13000</code> 入口。</td></tr>
+<tr><td>为什么必须一致</td><td>tiling 下发 key 13000，运行期按 key 查 funcEntry；kernel 没声明就只剩 key-0，查不到直接失败。</td></tr>
+<tr><td>为什么不用 key 0</td><td>key 0 是默认入口，已被其它形态占用；混用会让不同 tiling 落到同一入口。</td></tr>
+</table>
+
+<h2 id="g9">G9 · 诊断体系：先证明“跑到了哪”，再谈对错</h2>
+<p class="small">文件：dispatch/notify/combine kernel、<code>deep_ep.cpp</code>、<code>aclnn_notify_dispatch_normal_layered.cpp</code>、<a href="file:///d:/trae_codes/1124/sgl-kernel-npu/csrc/deepep/ops/op_kernel/CMakeLists.txt">op_kernel/CMakeLists.txt</a></p>
+<pre>#ifndef DEEPEP_LAYERED_DEBUG_LOG
+#define DEEPEP_LAYERED_DEBUG_LOG 1
+#endif
+#if DEEPEP_LAYERED_DEBUG_LOG
+#define DXLOG(...) printf(__VA_ARGS__)
+#else
+#define DXLOG(...) do {} while (0)
+#endif
+
+// CMakeLists.txt
+npu_op_kernel_options("" ALL OPTIONS
+    -DASCENDC_DUMP=1    # 置 0 会在编译期裁掉 printf/DumpTensor</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>host 侧打印 <code>[ln-host]</code>（notify/dispatch/combine 下发、tiling 阶段、窗口大小）；kernel 侧打印 <code>[ln] ln/dx/cx</code>（阶段、计划、批次、到达、扇出、消费）。</td></tr>
+<tr><td>为什么 host 也要打</td><td>kernel 没启动时，device 日志为空；只有 host 里程碑能区分“op 没下发”和“下发了但 kernel 没打印”。</td></tr>
+<tr><td>为什么用 <code>[ln]</code> 前缀</td><td><code>run_a3_layered.sh</code> 按该前缀过滤；CANN 的 INFO/GE 噪声不进入终端。</td></tr>
+<tr><td>为什么探针要限制条数</td><td>每核 printf 环形缓冲很小，无限打印会把关键行挤掉；代码里用 <code>kDebugPacketLines</code> 限流。</td></tr>
+<tr><td>为什么必须开 <code>ASCENDC_DUMP</code></td><td>它是 kernel printf/DumpTensor 的编译开关；为 0 时所有 <code>DXLOG</code> 被裁掉，日志里当然什么都没有。</td></tr>
+<tr><td>为什么这套没有对标</td><td>对标仓 arch22 没有本仓这套逐跳探针。<span class="tag t-inf">无对标，自研</span></td></tr>
+</table>
+
+<h2 id="g10">G10 · 构建与运行脚手架</h2>
+<table>
+<tr><th style="width:210px">文件</th><th>作用</th><th>关键点</th></tr>
+<tr><td><a href="file:///d:/trae_codes/1124/sgl-kernel-npu/scripts/rebuild_deepep.sh">scripts/rebuild_deepep.sh</a></td><td>编译 wheel 并强制安装到当前解释器</td><td>每次清 <code>kernel_meta</code>；校验 <code>deep_ep_cpp*.so</code> 时间戳；在 site-packages 根建软链</td></tr>
+<tr><td><a href="file:///d:/trae_codes/1124/sgl-kernel-npu/scripts/run_a3_layered.sh">scripts/run_a3_layered.sh</a></td><td>双机一键运行</td><td>设 CANN 日志目录、<code>ASCEND_GLOBAL_LOG_LEVEL=1</code>、<code>PRINT_TO_STDOUT=0</code>；后台跑测试；只回显 <code>[ln]</code> 等关键行；结束后汇总 <code>logs/last-trace.log</code></td></tr>
+<tr><td><a href="file:///d:/trae_codes/1124/sgl-kernel-npu/scripts/run_deepep_when_idle.sh">scripts/run_deepep_when_idle.sh</a></td><td>等机器空闲再跑</td><td>按 <code>npu-smi</code> 进程判断；支持 ssh/本机模式；失败打印远端真实报错</td></tr>
+<tr><td><a href="file:///d:/trae_codes/1124/sgl-kernel-npu/tests/python/deepep/run_test_internode_a3.sh">run_test_internode_a3.sh</a></td><td>单节点 16 进程启动</td><td><code>HCCL_INTRA_ROCE_ENABLE=1</code>、<code>DEEPEP_LAYERED_RANKS_PER_SERVER=16</code>、<code>PROTOCAL=roce</code></td></tr>
+<tr><td><a href="file:///d:/trae_codes/1124/sgl-kernel-npu/tests/python/deepep/test_internode_a3.py">test_internode_a3.py</a></td><td>dispatch/combine 正确性</td><td>专家计数校验 + combine diff 校验；拓扑断言 16×2</td></tr>
+<tr><td><a href="file:///d:/trae_codes/1124/sgl-kernel-npu/cmake/config_envs.cmake">cmake/config_envs.cmake</a></td><td>ABI 版本解析</td><td>按前缀解析 python 输出，避免额外日志把变量置空</td></tr>
+</table>
+<div class="note">
+为什么必须有 <code>rebuild -c</code> 与 <code>kernel_meta</code> 清理：AscendC 的 kernel 缓存不会因 <code>.cpp</code> 改动自动失效；不清会继续链接旧算子，表现为“代码改了、日志没变”。这是本项目实际踩过的坑。
+</div>
+
+<h2 id="g11">G11 · host 上下文对 A3 的兼容（<code>cam_moe_layered_comm_context.cpp</code>）</h2>
+<pre>CommProtocol peerProtocol = intraServer ? CommProtocol::COMM_PROTOCOL_UB_MEM : selectedProtocol;
+HcclResult ret = FindProtocolLink(comm, rankInfo.rank, peer, peerProtocol, link);
+if (ret != HCCL_SUCCESS &amp;&amp; intraServer) {
+    // A3 servers expose no UB_MEM link: use the configured transport for
+    // the intra-server peers as well.
+    peerProtocol = selectedProtocol;
+    ret = FindProtocolLink(comm, rankInfo.rank, peer, peerProtocol, link);
+}
+#ifndef __DAV_C310__
+if (ret != HCCL_SUCCESS) continue;   // A3 不读 hcomm channel，缺链不应中止上下文创建
+#endif</pre>
+<table>
+<tr><th style="width:150px">问题</th><th>回答</th></tr>
+<tr><td>它做什么</td><td>server 内优先找 <code>UB_MEM</code> 链路；A3 找不到时退回配置的传输；A3 上缺链不中止，A5 上仍严格失败。</td></tr>
+<tr><td>为什么这样设置</td><td>A3 的 kernel 不读 hcomm channel（走 aiRMAInfo），上下文创建只是为了拿到窗口信息；为了一个用不到的 channel 而中止没有意义。</td></tr>
+<tr><td>为什么 A5 不能放宽</td><td>A5 的数据面确实跑在 hcomm channel 上，缺链就是真错误，必须暴露。</td></tr>
+<tr><td>为什么加 <code>HostTrace</code></td><td>把失败 step/code 同时写 stderr 与 <code>/tmp/deepep_layered_host.log</code>，避免启动器吞掉某一路输出。</td></tr>
+</table>
+
+<h2 id="history">03.11 提交演化（76 条，含试错与回退）</h2>
+<div class="warn">
+这 76 条<b>不是 76 个独立功能</b>。其中包含同一问题的多轮尝试、被 revert 的方案、以及纯诊断提交。最终行为以 HEAD <code>3cd5754</code> 为准；评估进度时应看“最终路径”，不要按提交条数线性外推。
+</div>
+<table>
+<tr><th style="width:120px">阶段</th><th style="width:70px">条数</th><th>主线</th><th>代表性提交</th></tr>
+<tr><td>P1 11-06 ~ 11-19</td><td>11</td><td>搭测试骨架、跑通编译、补 tiling key</td><td><code>12ab28c</code> 测试脚本、<code>3710d13</code> 分层实现、<code>73a6c20</code> tiling key</td></tr>
+<tr><td>P2 11-20 ~ 11-26</td><td>35</td><td>两轮 507035 修复、notify 打点、脚本与窗口调参、host 里程碑、MC2 路径探索（含窗口直写实验）</td><td><code>ef2ff9d</code>、<code>54f8945</code>、<code>b18c157</code>、<code>6f10fc4</code></td></tr>
+<tr><td>P3 11-27 ~ 11-28</td><td>15</td><td>改走 MC2 CC-Tiling、移除窗口直写回退、AICPU/MTE 与 16MB workspace、AiRMA RDMA、hierarchy 声明</td><td><code>4489078</code>、<code>17fcc66</code>、<code>0b45f38</code>、<code>678ca45</code>、<code>8dfb597</code></td></tr>
+<tr><td>P4 11-30 ~ 12-01</td><td>15</td><td>BatchWrite 声明试错与回退、doorbell 对齐、dispatch/combine hierarchy、proxy 窗口修正、边界防护、逐跳探针</td><td><code>f07d32c</code> / <code>aa5a274</code>（回退）、<code>c9be9ff</code>、<code>183b654</code>、<code>3cd5754</code></td></tr>
+</table>
+
+<details>
+<summary>展开全部 76 条提交（按时间正序）</summary>
+<table>
+<tr><th style="width:80px">commit</th><th style="width:90px">日期</th><th>说明</th></tr>
+<tr><td><code>12ab28c</code></td><td>2026-11-06</td><td>新增 A3 跨节点测试脚本与用例</td></tr>
+<tr><td><code>3710d13</code></td><td>2026-11-10</td><td>实现 a3 分层通信</td></tr>
+<tr><td><code>9d013c6</code></td><td>2026-11-11</td><td>增加日志打印</td></tr>
+<tr><td><code>b81b94b</code></td><td>2026-11-12</td><td>修改 a3test 文件里边对 layered 变量统一</td></tr>
+<tr><td><code>757b579</code></td><td>2026-11-12</td><td>增加日志打印同时生成 log 文件</td></tr>
+<tr><td><code>360982b</code></td><td>2026-11-17</td><td>校验分层</td></tr>
+<tr><td><code>9530d9d</code></td><td>2026-11-18</td><td>修复 no type named ChannelHandle</td></tr>
+<tr><td><code>bbba5aa</code></td><td>2026-11-18</td><td>修复 GM_ADDR 静态转换编译错误</td></tr>
+<tr><td><code>64a05d0</code></td><td>2026-11-18</td><td>补充 AscendC 命名空间引用</td></tr>
+<tr><td><code>955f748</code></td><td>2026-11-18</td><td>修复 normal 分层策略缺少 os 导入</td></tr>
+<tr><td><code>73a6c20</code></td><td>2026-11-19</td><td>修复分层 kernel 未声明 tiling key 导致 funcEntry 查找失败</td></tr>
+<tr><td><code>ef2ff9d</code></td><td>2026-11-20</td><td>修复 notify 分层 kernel 输出参数顺序导致的 UB 标量越界 (507035)</td></tr>
+<tr><td><code>54f8945</code></td><td>2026-11-24</td><td>修复 notify 分层 kernel 传入 Init 的 plan/recv 指针错位导致的 UB 标量越界 (507035)</td></tr>
+<tr><td><code>79b27ab</code></td><td>2026-11-24</td><td>为 notify 分层 kernel 各阶段函数内部增加细粒度 TracePoint 打点</td></tr>
+<tr><td><code>2295b67</code></td><td>2026-11-25</td><td>新增编译/A3 双机等待空闲自动运行脚本，并支持外部注入 RANK0_IP 与 RANK</td></tr>
+<tr><td><code>ef285ca</code></td><td>2026-11-25</td><td>给脚本添加可执行权限</td></tr>
+<tr><td><code>662da54</code></td><td>2026-11-25</td><td>运行脚本新增 -l 本机模式，支持无 ssh 互通的 A3 双机手动场景</td></tr>
+<tr><td><code>00da79a</code></td><td>2026-11-25</td><td>空闲判定改为按显存占用（默认 1024MB）</td></tr>
+<tr><td><code>fd7edfe</code></td><td>2026-11-25</td><td>空闲判定默认改为按 npu-smi 进程 pid/name</td></tr>
+<tr><td><code>3c9233b</code></td><td>2026-11-25</td><td>ssh 模式增加 SSH_OPTS 与连通性预检，统一 remote_sh</td></tr>
+<tr><td><code>8e597f5</code></td><td>2026-11-25</td><td>进程判定默认不再用 /proc 校验 pid 存活</td></tr>
+<tr><td><code>b7402b1</code></td><td>2026-11-25</td><td>ssh 模式轮询失败时打印远端真实报错</td></tr>
+<tr><td><code>1fe32fb</code></td><td>2026-11-25</td><td>简化轮询判空逻辑，避免个别 shell 解析报错</td></tr>
+<tr><td><code>47d1c47</code></td><td>2026-11-25</td><td>空闲后打印下一次检测等待时间</td></tr>
+<tr><td><code>e592fb7</code></td><td>2026-11-25</td><td>HCCL_BUFFSIZE 默认提升到 16384MB</td></tr>
+<tr><td><code>096cc83</code></td><td>2026-11-25</td><td>HCCL_BUFFSIZE 默认降到 4096MB，新增 --hccl-buffer</td></tr>
+<tr><td><code>53e8267</code></td><td>2026-11-25</td><td>HCCL_BUFFSIZE 默认降到 2048MB</td></tr>
+<tr><td><code>70b9d14</code></td><td>2026-11-25</td><td>新增 A3 分层测试一键运行脚本</td></tr>
+<tr><td><code>4651da0</code></td><td>2026-11-25</td><td>一键脚本默认降到 1024 tokens/1024MB 窗口</td></tr>
+<tr><td><code>be50a46</code></td><td>2026-11-25</td><td>notify tiling 容量校验失败时打印 requiredBytes/configuredBytes/slots</td></tr>
+<tr><td><code>911a581</code></td><td>2026-11-25</td><td>fix(cmake): 按前缀解析 python 输出，避免 ABI 变量为空</td></tr>
+<tr><td><code>f3e0c4e</code></td><td>2026-11-25</td><td>run_a3_layered: CANN 日志目录指到 logs/cann</td></tr>
+<tr><td><code>770101b</code></td><td>2026-11-25</td><td>notify kernel 入口增加 boot/tiling-key/done 打印</td></tr>
+<tr><td><code>43ae466</code></td><td>2026-11-25</td><td>开启 ASCENDC_DUMP 让 kernel printf 生效</td></tr>
+<tr><td><code>6ba4c30</code></td><td>2026-11-25</td><td>默认关闭 CANN 日志打屏，打点从 logs/cann 汇总</td></tr>
+<tr><td><code>fe33187</code></td><td>2026-11-26</td><td>notify 打点收敛到 AIV0/AIV1，拆分 stage6 payload/flag</td></tr>
+<tr><td><code>ed73726</code></td><td>2026-11-26</td><td>增加 SQ 状态探查打印（LoadQpState）</td></tr>
+<tr><td><code>16eed97</code></td><td>2026-11-26</td><td>703 后打印无解引用 ctl 行</td></tr>
+<tr><td><code>1ee6991</code></td><td>2026-11-26</td><td>增加窗口上下文快照</td></tr>
+<tr><td><code>713ceae</code></td><td>2026-11-26</td><td>sq 打点前增加零解引用 QP 描述符视图</td></tr>
+<tr><td><code>b18c157</code></td><td>2026-11-26</td><td>A3 也创建 AIV 引擎上下文，促使 HCCL 下发 AI-RMA QP 表</td></tr>
+<tr><td><code>7a10cd9</code></td><td>2026-11-26</td><td>host 侧增加 [ln-host] 里程碑打印</td></tr>
+<tr><td><code>085ae64</code></td><td>2026-11-26</td><td>host 里程碑同时写 /tmp/deepep_layered_host.log</td></tr>
+<tr><td><code>0cd0860</code></td><td>2026-11-26</td><td>把 Create 的失败步骤写进异常消息</td></tr>
+<tr><td><code>7766878</code></td><td>2026-11-26</td><td>终端实时回显放行 [ln-host]</td></tr>
+<tr><td><code>6f10fc4</code></td><td>2026-11-26</td><td>A3 数据面改用窗口直写，不再依赖 AI-RMA QP 表（后被 <code>17fcc66</code> 移除）</td></tr>
+<tr><td><code>4489078</code></td><td>2026-11-27</td><td>A3 notify 按 arch22 走 MC2 CC-Tiling 获取 AI-RMA QP 表</td></tr>
+<tr><td><code>17fcc66</code></td><td>2026-11-28</td><td>移除方案 B 窗口直写回退，恢复单一路径</td></tr>
+<tr><td><code>b2c1ce9</code></td><td>2026-11-28</td><td>fix(aclnn): A3 layered notify 设 HCCL server type（后续修正为 MTE）</td></tr>
+<tr><td><code>44262ce</code></td><td>2026-11-28</td><td>aclnn 增加 host trace</td></tr>
+<tr><td><code>0b45f38</code></td><td>2026-11-28</td><td>notify 预留 16MB 系统 workspace 并检查 mc2 tiling 返回</td></tr>
+<tr><td><code>c696a94</code></td><td>2026-11-28</td><td>notify 在 910_93 上使用 MTE server + AIV engine（按 arch22 A3）</td></tr>
+<tr><td><code>21bc4d0</code></td><td>2026-11-28</td><td>tiling/aclnn/kernel 增加 trace</td></tr>
+<tr><td><code>64761fd</code></td><td>2026-11-28</td><td>在 910_93 声明 BatchWrite(opType 18) 并追踪 AiRMA 绑定</td></tr>
+<tr><td><code>83c2515</code></td><td>2026-11-28</td><td>A3 notify 改到 AICPU MC2 域</td></tr>
+<tr><td><code>c332293</code></td><td>2026-11-28</td><td>使用 910_93 验证过的 AlltoAll/AIV 声明</td></tr>
+<tr><td><code>ea11db0</code></td><td>2026-11-28</td><td>通过 Hccl&lt;AICPU&gt; 解析 A3 peer windows</td></tr>
+<tr><td><code>ec31a65</code></td><td>2026-11-28</td><td>追踪 A3 peer windows 与跨设备拷贝点</td></tr>
+<tr><td><code>c3c43ec</code></td><td>2026-11-28</td><td>A3 notify 使用已发布的 AIV_ENGINE 声明并跳过未发布 peer windows</td></tr>
+<tr><td><code>678ca45</code></td><td>2026-11-28</td><td>A3 notify 投递 AiRMA RDMA write，而不是拷贝到 peer window</td></tr>
+<tr><td><code>8dfb597</code></td><td>2026-11-28</td><td>跨机使用 hierarchical AlltoAll 声明</td></tr>
+<tr><td><code>f07d32c</code></td><td>2026-11-30</td><td>声明 BatchWrite(opType 18)，MTE server 只读 aiRMAInfo</td></tr>
+<tr><td><code>aa5a274</code></td><td>2026-11-30</td><td>Revert 上一条</td></tr>
+<tr><td><code>cfd9b85</code></td><td>2026-11-30</td><td>对齐 head doorbell UB 缓冲并打印 RDMA QP/mem-key 指针</td></tr>
+<tr><td><code>c9be9ff</code></td><td>2026-12-01</td><td>dispatch/combine 跨机声明 hierarchical AlltoAll</td></tr>
+<tr><td><code>9af90f2</code></td><td>2026-12-01</td><td>追踪 AIV 0..15 并打印 PostRdmaSend QP 描述符地址</td></tr>
+<tr><td><code>02250c0</code></td><td>2026-12-01</td><td>打印 AiRMA remoteKey/raddr 与目的 VA</td></tr>
+<tr><td><code>b475c33</code></td><td>2026-12-01</td><td>保护 stage14 member 专家范围并打印 row base</td></tr>
+<tr><td><code>183b654</code></td><td>2026-12-01</td><td>从同节点 proxy 窗口读 dispatch payload</td></tr>
+<tr><td><code>6634216</code></td><td>2026-12-01</td><td>追踪 dispatch/combine 阶段并保护 member 行</td></tr>
+<tr><td><code>66cf31f</code></td><td>2026-12-01</td><td>host 侧 dispatch/combine 下发标记</td></tr>
+<tr><td><code>e70123f</code></td><td>2026-12-01</td><td>dispatch 增加 header/lane 诊断（行为不变）</td></tr>
+<tr><td><code>bc152ab</code></td><td>2026-12-01</td><td>dispatch 增加 member-meta 地址探针（行为不变）</td></tr>
+<tr><td><code>700442b</code></td><td>2026-12-01</td><td>扩展 dispatch 地址探针（per-dest saddr、page-gap）</td></tr>
+<tr><td><code>383802c</code></td><td>2026-12-01</td><td>增加逐跳 dispatch 元数据探针（planv/bchk/rmem/fchk/geom）</td></tr>
+<tr><td><code>3cd5754</code></td><td>2026-12-01</td><td>flush staged dispatch batch before RDMA and bound member parse</td></tr>
+</table>
+</details>
+
+<h2 id="stat">03.12 文件清单（+2840 / −178）</h2>
+<table>
+<tr><th style="width:56%">文件</th><th>行数</th><th>性质</th></tr>
+<tr><td><code>cmake/config_envs.cmake</code></td><td>+63 / −?</td><td>ABI 解析健壮性</td></tr>
+<tr><td><code>csrc/deepep/cam_moe_layered_comm_context.cpp</code></td><td>+64</td><td>host 上下文 A3 兼容 + trace</td></tr>
+<tr><td><code>csrc/deepep/deep_ep.cpp</code></td><td>+36</td><td>A3 入口、host 里程碑</td></tr>
+<tr><td><code>.../cam_moe_combine_normal_layered_tiling.cc</code></td><td>+12</td><td>hierarchy 声明</td></tr>
+<tr><td><code>.../cam_moe_dispatch_normal_layered_tiling.cc</code></td><td>+14</td><td>hierarchy 声明</td></tr>
+<tr><td><code>.../notify_dispatch_normal_layered_tiling.cc</code></td><td>+63</td><td>16MB 系统区、返回值检查、trace</td></tr>
+<tr><td><code>.../aclnn_notify_dispatch_normal_layered.cpp</code></td><td>+31</td><td>server type 明确化 + trace</td></tr>
+<tr><td><code>.../op_kernel/CMakeLists.txt</code></td><td>+1 / −1</td><td><code>ASCENDC_DUMP=1</code></td></tr>
+<tr><td><code>.../cam_moe_combine_normal_layered.cpp</code></td><td>+101</td><td>13000 入口、cx 阶段打点</td></tr>
+<tr><td><code>.../cam_moe_dispatch_normal_layered.cpp</code></td><td>+458</td><td>flush、proxy 修正、边界、探针</td></tr>
+<tr><td><code>.../cam_moe_layered_comm.h</code></td><td>+265</td><td>窗口地址、守卫、QP 探针</td></tr>
+<tr><td><code>.../notify_dispatch_normal_layered.cpp</code></td><td>+603</td><td>阶段打点、段保护</td></tr>
+<tr><td><code>python/.../normal_strategy.py</code></td><td>+1</td><td>导入修正</td></tr>
+<tr><td><code>scripts/rebuild_deepep.sh</code></td><td>+100</td><td>编译安装</td></tr>
+<tr><td><code>scripts/run_a3_layered.sh</code></td><td>+84</td><td>双机运行</td></tr>
+<tr><td><code>scripts/run_deepep_when_idle.sh</code></td><td>+289</td><td>空闲检测运行</td></tr>
+<tr><td><code>tests/python/deepep/run_test_internode_a3.sh</code></td><td>+76</td><td>进程启动</td></tr>
+<tr><td><code>tests/python/deepep/test_internode_a3.py</code></td><td>+755</td><td>正确性测试</td></tr>
+</table>
+
+<div class="warn">
+<b>未验证声明：</b>G5 与 G7 的修复已提交 <code>3cd5754</code>，<b>尚未运行验证</b>。本页只描述代码现状与设计理由，不代表 507035 已在双机上确认解决；验收判据见 <a href="D-values-next.html">05 页 · D7</a>。
+</div>
+
+<p class="small">下一步：<a href="B-pipeline.html">04 · 本仓全链路</a> ｜ <a href="D-values-next.html">05 · 常量与后续</a></p>
+</main>
+</div>
+</body>
+</html>

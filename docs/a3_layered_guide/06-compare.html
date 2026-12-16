@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>06 · 实现对照：对标仓 A3 分层 vs 本仓</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:25px;margin:0 0 6px}
+h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:18px 0 8px;color:#c9d3e3}
+.sub{color:var(--muted);margin-bottom:20px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.small{font-size:12.5px;color:var(--muted)}
+.k{color:#c9d3e3;font-weight:600}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:900px){.cols{grid-template-columns:1fr}}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.box h3{margin-top:0}
+.verdict{border-left:3px solid var(--warn);background:#1b1a12;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0}
+.verdict.same{border-left-color:var(--ok);background:#131b14}
+.verdict.diff{border-left-color:var(--warn)}
+.verdict.part{border-left-color:var(--acc);background:#141a26}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <a href="06-compare.html">06 · 实现对照（本页）</a>
+  <h3>本页跳转</h3>
+  <a href="#scope">对照范围与证据</a>
+  <a href="#overview">结论速览</a>
+  <a href="#s1">S1 入口与通信域</a>
+  <a href="#s2">S2 Init 与窗口地址</a>
+  <a href="#s3">S3 token 重排</a>
+  <a href="#s4">S4 角色划分</a>
+  <a href="#s5">S5 跨机发送</a>
+  <a href="#s6">S6 计数与行号</a>
+  <a href="#s7">S7 机内扇出</a>
+  <a href="#s8">S8 收尾与复用</a>
+  <a href="#s9">S9 combine</a>
+  <a href="#s10">S10 布局常量</a>
+  <a href="#same">为什么必须相同</a>
+  <a href="#diff">差异汇总与权衡</a>
+  <a href="#risk">未验证项</a>
+</nav>
+<main>
+<h1>06 · 实现对照：对标仓 A3 分层 vs 本仓</h1>
+<div class="sub">按对标仓 <code>ops-transformer</code> 的 dispatch 路线逐阶段走，右侧给出本仓 <code>sgl-kernel-npu</code> 的对应实现；相同处解释约束原因，不同处说明差异与设计取舍。</div>
+
+<h2 id="scope">对照范围与证据</h2>
+<table>
+<tr><th style="width:180px">项</th><th>值</th></tr>
+<tr><td>平台范围</td><td>只讲 A3（arch22 / <code>910_93</code>）。A2、A5 不展开。</td></tr>
+<tr><td>对标仓</td><td><code>D:\trae_codes\ops\ops-transformer</code>，文件简称：<code>D</code>=dispatch layered.h，<code>DT</code>=dispatch tiling arch22，<code>C</code>=combine layered.h，<code>CW</code>=check_win_size.h</td></tr>
+<tr><td>本仓</td><td>分支 <code>a5_layered</code>，HEAD <code>3cd5754</code>；工作区仅有一处注释修正，不改变行为</td></tr>
+<tr><td>运行参数</td><td>bs = maxBs = 64，k = 8，h = 7168 bf16，serverNum = 2，ranksPerServer = 16，EP world = 32，aivNum = 40</td></tr>
+<tr><td>证据等级</td><td><span class="tag t-ok">已证实</span> 源码行号或静态断言；<span class="tag t-inf">推断</span> 设计意图/未直接验证；<span class="tag t-tbd">待验证</span> 依赖尚未执行的那次运行</td></tr>
+</table>
+<div class="note">
+本页只回答“两边各自怎么做、哪里一样、哪里不一样”。507035 的根因收敛与 <code>3cd5754</code> 的 flush/边界修复统一表述为“已提交、待运行验证”，不写“已修复”。
+</div>
+
+<h2 id="overview">结论速览</h2>
+<table>
+<tr><th style="width:150px">阶段</th><th style="width:300px">对标仓</th><th style="width:300px">本仓</th><th style="width:88px">判定</th><th>一句话原因</th></tr>
+<tr><td>S1 入口与通信域</td><td>tiling key = A3 + HIERARCHY + MTE，单算子入口</td><td>notify / dispatch / combine 三个算子；env 打开 layered；A3 跳过 hcomm 上下文</td><td>形态不同</td><td>DeepEP API 本身就是三段式</td></tr>
+<tr><td>S2 Init 与窗口地址</td><td><code>localWindowsIn/Out</code> + <code>remoteRes-&gt;nextDevicePtr-&gt;windowsIn/Out</code></td><td>同一语义</td><td><span class="tag t-ok">相同</span></td><td>WQE 必须写对端注册 VA，AIV 不能本地解引用对端指针</td></tr>
+<tr><td>S3 token 重排</td><td>逐 token 写 <code>tokenStruct</code>（flag/data/topk/scale 内联）</td><td>按目标 server 组 batch：header + packetMeta + tokenRecord + memberMeta</td><td>不同</td><td>本仓行号在 notify 已确定，member 元数据随包带上</td></tr>
+<tr><td>S4 角色划分</td><td>aivId 静态分工：发送核 / 1 个外层核 / Win2Ipc</td><td>发送核、接收核、owner 分组，循环状态机推进</td><td>不同</td><td>本仓要分块、可重入、按 proxy 并行消费</td></tr>
+<tr><td>S5 跨机发送</td><td>逐 token RDMA write，全部发完后 64B 结束 flag</td><td>元数据 + member + 分块 tokenRecord，每块 flag；发送前 flush</td><td>部分相同</td><td>传输与目标 rank 相同；粒度/同步按分块设计</td></tr>
+<tr><td>S6 计数与行号</td><td>dispatch kernel 内 <code>CreateInnerReduceInfo/CreateOuterReduceInfo</code></td><td>独立 notify kernel 产 <code>PlanHeader</code> 与行基址，dispatch/combine 消费</td><td>不同</td><td>notify 是独立 API，行布局必须先于 dispatch 确定</td></tr>
+<tr><td>S7 机内扇出</td><td><code>Win2Ipc → Ipc2Out</code>，走 IPC 共享内存</td><td>元数据扇出到本地 owner，owner 从 proxy 窗口直接读 token 写行</td><td>不同</td><td>行号已知，不需要 IPC 聚合；省一次 window→IPC 拷贝</td></tr>
+<tr><td>S8 收尾与复用</td><td><code>bufferId ^= 1</code> + magic，双半区</td><td>epoch + <code>DISPATCH_REUSABLE</code> 显式握手</td><td>不同</td><td>窗口页由 plan 管理，显式握手避免双半区占双倍窗口</td></tr>
+<tr><td>S9 combine</td><td><code>GM2IPC → SumToWindow → SumToServer</code>，读 inner/outer 表</td><td>owner 行基址 + 每 token partial 直发 + 源侧求和</td><td>不同</td><td>plan 里有 <code>sourceReturnBase</code>/packetSlot，可跳过 IPC 归约表</td></tr>
+<tr><td>S10 布局常量</td><td><code>tokenStructLen</code>、200MB 半窗、4K 对齐</td><td><code>recordStride</code>、128KB 分块、32B/64B 对齐</td><td>部分相同</td><td>都按对齐与 RDMA 粒度设计，但元数据布局不同</td></tr>
+</table>
+
+<h2 id="s1">S1 入口与通信域</h2>
+<div class="cols">
+<div class="box">
+<h3>对标仓</h3>
+<ul>
+<li><code>DT:812-830</code>：A3 的 <code>CalTilingKey</code> 固定 <code>commMode = TILINGKEY_TPL_MTE</code>；<code>isLayered</code> 时 <code>templateDispatch = TILINGKEY_ENABLE_HIERARCHY</code>。</li>
+<li><code>D:\...\arch22\moe_distribute_dispatch_v2_tiling_key.h:31-38</code>：A3 分支只允许 <code>TILINGKEY_TPL_MTE</code>。</li>
+<li><code>moe_distribute_dispatch_v2_a3.cpp:39</code>：<code>ArchTag == TILINGKEY_TPL_A3</code>；<code>:57-62</code> 实例化 <code>MoeDistributeDispatchV2Layered</code>。</li>
+<li>aclnn 侧 <code>moe_distribute_dispatch_v2_base.cpp:133-142</code>：只有 <code>ASCEND910B</code> 设 AICPU，A3 落 MTE。</li>
+</ul>
+</div>
+<div class="box">
+<h3>本仓</h3>
+<ul>
+<li><code>deep_ep.cpp:98-114</code>：由 <code>DEEPEP_LAYERED_RANKS_PER_SERVER</code> 得到 <code>layered_topology</code>；A3/A5 走 layered。</li>
+<li><code>deep_ep.cpp:126-161</code>：只有 <code>layeredEngineSoc == ASCEND950</code> 才创建 hcomm 引擎上下文；A3 跳过。</li>
+<li>三个 aclnn 入口都显式设 MTE：notify <code>L47</code>、dispatch <code>L22</code>、combine <code>L23</code>。</li>
+<li>三个 tiling 都声明 <code>AlltoAll=level1:hierarchy</code> + <code>SetCommEngine(AIV_ENGINE)</code>：dispatch <code>L69-72</code>、notify <code>L95-109</code>、combine <code>L71-74</code>。</li>
+</ul>
+</div>
+</div>
+<div class="verdict diff"><b>判定：形态不同，底层约束相同。</b>两边都是 A3 + hierarchy + MTE，kernel 都通过 <code>GetHcclContext → aiRMAInfo</code> 取 QP 表。差别在于对标把 notify/计数/发送放在同一个 dispatch 对象里，本仓按 DeepEP 的 API 拆成 notify → dispatch → combine 三个算子；A3 没有 hcomm 引擎上下文，所以本仓用 tiling 的 MC2 声明建立通信域，而不是 A5 的 <code>HcclEngineCtxCreate</code> 路径。</div>
+
+<h2 id="s2">S2 Init 与窗口地址</h2>
+<table>
+<tr><th style="width:170px">项</th><th>对标仓</th><th>本仓</th></tr>
+<tr><td>上下文</td><td><code>D:412-418</code>：<code>winContext_ = GetHcclContext&lt;HCCL_GROUP_ID_0&gt;()</code>，<code>qpInfo_ = winContext_-&gt;aiRMAInfo</code></td><td><code>cam_moe_layered_comm.h:40</code> 取 <code>HcclOpParam</code>，<code>:46</code> 取 <code>aiRMAInfo</code></td></tr>
+<tr><td>本卡窗口</td><td><code>D:147-159</code>：<code>localWindowsIn</code> / <code>localWindowsOut</code></td><td><code>cam_moe_layered_comm.h:74-101</code>：同一字段</td></tr>
+<tr><td>对端窗口</td><td><code>remoteRes[rank]-&gt;nextDevicePtr-&gt;windowsIn/Out</code></td><td>同一表达式，并对空指针返回 null</td></tr>
+<tr><td>取用方式</td><td>WQE 的远端地址（<code>AIVRDMAPostSend</code>）</td><td>WQE 的远端地址（<code>PostRdmaSend</code>）</td></tr>
+</table>
+<div class="verdict same"><b>判定：相同，而且必须相同。</b>AiRMA 的 WQE 里写的是<b>远端虚拟地址</b>，不是本机可写的目标地址；AIV 不能把 <code>nextDevicePtr</code> 当成可直接解引用的本地指针来拷贝。两仓都只能读 HCCL 注册关系表拿对端 <code>windowsIn/Out</code>。差别只在“谁提供 IPC 缓冲区”：对标还额外从 <code>windowIn + RDMA_DATA_SIZE</code> 推出 IPC 地址（<code>D:320-325</code>），本仓没有 IPC 段。</div>
+
+<h2 id="s3">S3 token 重排：从输入到可发送字节块</h2>
+<div class="cols">
+<div class="box">
+<h3>对标仓：逐 token 的 tokenStruct</h3>
+<ul>
+<li><code>D:994-1032 ReorderTokens</code>：按 AIV 切 token，把每个 token 写进本卡 <code>windowOut</code>，偏移 <code>startTokenId * tokenStructLen</code>（<code>D:1112-1113</code>）。</li>
+<li>结构：flag 在 +0（写 <code>0x0f0f0f0f</code>，<code>D:1148</code>），token 数据在 <code>tokenOffset=32</code>，随后 exp、weight、32B scale（<code>D:334-354</code>）。</li>
+<li><code>tokenStructLen = 32 + h*sizeof(Out) + RoundUp(k,8)*4*2 + 32</code>（<code>D:334-340</code>）；h=7168、k=8 时 = <b>14464</b>（按公式计算）。</li>
+<li>目的 server 位图另写 workspace（<code>D:1156-1160</code>），不在 tokenStruct 里。</li>
+</ul>
+</div>
+<div class="box">
+<h3>本仓：按目标 server 组 batch</h3>
+<ul>
+<li><code>cam_moe_dispatch_normal_layered.cpp:335-359 BuildBatchMeta</code>：为每个目的 server 生成 <code>DispatchBatchMeta</code>（packetCount、memberCount、packetMetaOffset、tokenRecordOffset、memberMetaOffset）。</li>
+<li><code>:363-376 BuildRecordsParallel</code> 按包切分到 AIV；<code>:378-440 BuildDispatchRecord</code> 写一条记录：token 数据 <code>h*2</code> + topk 路由 <code>k*8</code>（<code>DispatchTopkRouteRecord</code>：expertId + weightBits）。</li>
+<li>成员表单独一段：<code>DispatchMemberMeta</code>（expertId、expertRow、topkSlot，12B），与 packet 一一对应。</li>
+<li><code>DispatchRecordStride = AlignUp32(AlignUp32(h*2) + k*8)</code>（<code>cam_moe_layered_plan.h:298-305</code>）；h=7168、k=8 时 = <b>14400</b>（按公式计算）。</li>
+<li>batch 头 32B 有静态断言（<code>plan.h:249</code>）；<code>DispatchPacketMeta</code> 为 3×int32（12B）。</li>
+</ul>
+</div>
+</div>
+<div class="verdict diff"><b>判定：不同（布局与粒度），但共同约束是“发送前必须形成 GM 里连续、可按字节 RDMA 的块”。</b>对标把 topk 权重和 scale 内联进每个 tokenStruct，接收侧靠 IPC 统计重建行号；本仓的 <code>memberMeta</code> 直接带 <code>expertRow</code>，因为行号在 notify 的 plan 里已经算好。结果是本仓接收侧不再做“按专家重排”的计数，而按 member 描述直接落行。</div>
+
+<h2 id="s4">S4 角色划分</h2>
+<table>
+<tr><th style="width:170px">项</th><th>对标仓</th><th>本仓</th></tr>
+<tr><td>分工依据</td><td><code>D:1451-1460</code>：<code>aivId &lt; serverNum</code> → 发送 + 内层表；<code>aivId == serverNum</code> → 外层表；其余 → <code>Win2Ipc</code></td><td>每个目的 server 一个发送核、每个源 server 一个接收核，其余 AIV 按 proxy 分组做 owner 消费（<code>dispatch.cpp:943 起 RunPipeline</code>）</td></tr>
+<tr><td>推进方式</td><td>一次静态分工，各自完成自己那段</td><td>状态机循环：每个 lane 轮询 flag、分块发送/接收/消费，直到全部完成</td></tr>
+<tr><td>外层表</td><td>单独 1 个 AIV 计算</td><td>不在此处算：notify 已经产出，dispatch 只读 plan</td></tr>
+<tr><td>核数假设</td><td>角色数由 <code>serverNum</code> 决定，剩余核全部 Win2Ipc</td><td>aivNum=40；owner 分组按 <code>ranksPerServer=16</code> 分片，核不够时有回退</td></tr>
+</table>
+<div class="verdict diff"><b>判定：意图相同（跨机与机内分开），实现不同。</b>对标是“一次划分、一遍做完”；本仓把每个 lane 做成可重入状态机，原因是：分块发送需要多次推进、owner 侧要等元数据扇出后才能消费、窗口复用需要等对端 REUSABLE。相同点在于都让<b>跨机发送</b>与<b>机内消费</b>由不同核承担，避免同一核既等网络又做搬运。</div>
+
+<h2 id="s5">S5 跨机发送</h2>
+<div class="cols">
+<div class="box">
+<h3>对标仓：逐 token + 结束 flag</h3>
+<ul>
+<li><code>D:1209-1241 SendDataToServer</code>：逐 token 发送。</li>
+<li>源：<code>windowOut + halfWinSize*bufferId + tokenIdx*tokenStructLen</code>（<code>D:1219、1229</code>）。</li>
+<li>目的：<code>windowIn(dstRank) + halfWinSize*bufferId + serverId*serverSizeOnWin</code>，随 token 递增（<code>D:1217-1218、1232</code>）。</li>
+<li>目标 rank：<code>rankId % 16 + dstServer*16</code>（<code>D:1213</code>）。</li>
+<li>全部 token 发完后发 64B 结束 flag：源 <code>windowOut + dataSpaceSize</code>，目的 <code>windowIn + dataSpaceSize + serverId*STATE_OFFSET</code>（<code>D:1236-1240</code>），<code>AIVRDMAPostSend</code>。</li>
+</ul>
+</div>
+<div class="box">
+<h3>本仓：元数据 + 分块记录</h3>
+<ul>
+<li><code>dispatch.cpp:542 起 SendMetadata</code>：目标 rank = <code>server*ranksPerServer + rankInServer</code>（<code>L544</code>）；单块时整批写，否则先写 header+packetMeta 与 memberMeta。</li>
+<li>A3 在写 WQE 前执行 <code>cacheWriteThrough(batch, bytes)</code>（<code>L558</code>），保证网卡读到已写回的 GM。</li>
+<li><code>:584 起 SendChunk</code>：每块 <code>DispatchChunkPackets</code> 条记录；<code>128KB / 14400 = 9</code> 条（<code>plan.h:18、287-296</code>）。</li>
+<li>每块一个 <code>DISPATCH_CHUNK_READY</code> flag；<code>:603 起 TrySendServer</code> 还处理对端 <code>DISPATCH_REUSABLE</code> 后再发下一轮。</li>
+</ul>
+</div>
+</div>
+<div class="verdict part"><b>判定：传输语义相同，发送粒度与同步不同。</b>相同点：都用 AIV 投递 RDMA write、目标都是“目标 server 的同号 rank”、都遵循“先数据后 flag”。这些由硬件与拓扑决定，换不了。<br>不同点：对标逐 token（每次约 14KB）发送，本仓按 128KB 块发 9 条记录；对标用 64B 全局结束 flag，本仓每块一个 flag 并额外做 REUSABLE 握手。取舍是：块发送显著减少 WQE 数与门铃次数，代价是需要分块状态机与更细的 flag 管理。</div>
+<div class="note small">flush 只对 A3 的 <code>PostRdmaSend</code> 路径生效（<code>#ifndef __DAV_C310__</code>，<code>dispatch.cpp:548-575</code>）。507035 的修复正是“先 flush 再发 + member 边界”，已提交 <code>3cd5754</code>，<b>待运行验证</b>。</div>
+
+<h2 id="s6">S6 计数与行号：谁来算、什么时候算</h2>
+<table>
+<tr><th style="width:170px">项</th><th>对标仓</th><th>本仓</th></tr>
+<tr><td>计算位置</td><td>dispatch kernel 内</td><td>notify kernel，先于 dispatch 执行</td></tr>
+<tr><td>内层表</td><td><code>D:724-781 CreateInnerReduceInfo</code>：用 <code>GetArrivedTokenInfo</code>（<code>D:1244-1296</code>）/ <code>GetSelfServerTokenInfo</code>（<code>D:1298-1326</code>）生成 innerCnt/innerOffset，写 <code>epRecvCountsOut</code></td><td><code>PlanHeader</code> 的 <code>expertCountOffset</code> / <code>localExpertOffset</code> 等前缀和（<code>notify.cpp:544-545</code>，<code>InitPlanHeader</code> <code>L516-558</code>）</td></tr>
+<tr><td>外层表</td><td><code>D:952-991 CreateOuterReduceInfo</code> + <code>D:894-950 CalOuterCntAndOffset</code>，写 <code>epRecvCountsOut</code> 的 Outer 两段</td><td>notify 的 <code>packetSlotOffset</code> / <code>sourceReturnBase</code>；base-ack 往返后写回行基址（<code>plan.h:185-200</code> 的 <code>CountControlMeta</code>/<code>BaseAckControlMeta</code>）</td></tr>
+<tr><td>消费方</td><td>同算子内的 <code>Ipc2Out</code> + combine 的 <code>Preload/SumToServer</code></td><td>dispatch 的 <code>BuildBatchMeta</code>、combine 的 <code>StageOwnerRowsAndBases</code>/<code>FinalizeOutput</code></td></tr>
+</table>
+<div class="verdict diff"><b>判定：不同，是本仓改动量最大的一处。</b>对标把“统计 + 行号”放在 dispatch 里算，combine 再读 <code>epRecvCountsOut</code>。本仓的 notify 是独立算子，必须在 dispatch 之前把全局行布局定下来，所以把计数、前缀和、行基址都放进 notify 的 plan，并通过 CountControl/base-ack 让源、目的两端对“返回基址/最大行数”达成一致。<br>收益：dispatch 只搬数据、不做全局归约；dispatch 与 combine 共享同一份 plan。<br>代价：多一次 notify kernel 与一次控制信息往返；plan 的正确性成为整条链路的前置条件。</div>
+
+<h2 id="s7">S7 机内扇出：IPC 还是窗口</h2>
+<div class="cols">
+<div class="box">
+<h3>对标仓：Win2Ipc → Ipc2Out</h3>
+<ul>
+<li><code>D:320-325</code>：IPC 缓冲区 = <code>windowIn(本地同节点 rank) + RDMA_DATA_SIZE</code>，数据区再加 <code>IPC_DATA_OFFSET</code>（4MB，<code>D:50</code>）。</li>
+<li><code>D:1328-1381 Win2Ipc</code>：按专家把 tokenStruct 写到对应 rank 的 IPC 段；发完写 tokenNum 到 <code>IPC_TOKEN_CNT_OFFSET</code>（<code>D:1383-1404</code>）。</li>
+<li><code>D:455-493 SetIpcFlag/WaitIpcFlag</code> 做完成同步；<code>D:615-676 Ipc2Out</code> 再把 IPC 数据搬到 expandX / scales / counts。</li>
+</ul>
+</div>
+<div class="box">
+<h3>本仓：窗口扇出 + owner 直写行</h3>
+<ul>
+<li><code>dispatch.cpp:683 起 TryReceiveSource</code>：从源 server 的 proxy 窗口读 <code>CountControlMeta</code> 与 batch header（<code>L696-737</code>）。</li>
+<li><code>L777-780 FanoutMetadataForOwnerGroup</code>：把 packet/member 元数据复制到本地每个 owner rank 的扇出区。</li>
+<li><code>L844 起 TryConsumeOwner</code>：owner 读自己的元数据，按 <code>proxyRank = sourceServer_*ranksPerServer + proxy</code>（<code>L931</code>）从 proxy 窗口读 token 记录，直接写 <code>recvX</code> 对应行。</li>
+<li>反向映射另存（<code>PersistReverseBatch</code>），供 combine 找回 token。</li>
+</ul>
+</div>
+</div>
+<div class="verdict diff"><b>判定：不同。</b>对标要“按专家把 token 聚到 IPC”，因为接收侧要动态统计行号；本仓 member 元数据已带 <code>expertRow</code>，owner 只需读自己那段 member 并写指定行，因此不需要 IPC 中转。两者都利用 HCCS 可见内存，但本仓省掉了 window→IPC→output 的一次拷贝；代价是每个 owner 都要接收并解析一份元数据副本。</div>
+
+<h2 id="s8">S8 收尾与窗口复用</h2>
+<table>
+<tr><th style="width:170px">项</th><th>对标仓</th><th>本仓</th></tr>
+<tr><td>轮次标识</td><td><code>bufferId</code> 双半区 + magic 自增（<code>D:390-401</code>）</td><td>plan 的 <code>epoch</code>（<code>plan.h</code> 的 epochLo/Hi）+ flag 的 <code>epoch&lt;&lt;8 | phase</code></td></tr>
+<tr><td>收尾动作</td><td><code>D:678-707 CleanUp</code>：aiv0 翻 <code>bufferChosen = bufferId^1</code>；<code>aiv==serverNum-1</code> 清状态区；各核清自己 server 段的 token flag</td><td>每块 <code>DISPATCH_CHUNK_READY</code>；源 server 收完后写 <code>DISPATCH_REVERSE_DONE</code>（<code>L712-715</code>）；发送核等 <code>DISPATCH_REUSABLE</code> 再复用（<code>L603-657</code>）；<code>DrainOutbound</code>（<code>L659-670</code>）</td></tr>
+<tr><td>窗口占用</td><td>双半区各 200MB</td><td>按 plan 的 <code>physicalRounds</code>/页布局；本次运行 <code>physicalRounds=1</code></td></tr>
+</table>
+<div class="verdict diff"><b>判定：不同。</b>对标用“翻半区 + magic”天然隔离两轮；本仓用 epoch 区分轮次，并要求对端显式回 <code>REUSABLE</code> 才覆盖。前者的代价是窗口要留两份；后者在单半区下靠握手保证安全，代价是多一次 flag 往返。<span class="tag t-inf">推断：这是本仓选择显式握手的主要动机，代码注释未直接说明</span></div>
+
+<h2 id="s9">S9 combine 的对称路径</h2>
+<div class="cols">
+<div class="box">
+<h3>对标仓</h3>
+<ul>
+<li><code>C:1160-1181 Process</code>：<code>GM2IPC → WaitIPC → SumToWindow → RDMADataSwitch → Preload → WaitDispatch → SumToServer</code>。</li>
+<li><code>GM2IPC</code>（<code>C:433-494</code>）把本卡 partial 写入 IPC；<code>SumToWindow</code>（<code>C:632-662</code>）读 dispatch 的 inner 两表，按 <code>windowOut + halfWinSize*bufferId + serverId*rankSizeOnWin*16</code> 累加。</li>
+<li><code>Preload</code>（<code>C:894-941</code>）读 outer 表；<code>SumToServer</code>（<code>C:1102-1131</code>）从 <code>windowIn + halfWinSize*bufferId</code> 取数写 <code>XOut</code>。</li>
+</ul>
+</div>
+<div class="box">
+<h3>本仓</h3>
+<ul>
+<li><code>combine.cpp:75-110 Process</code>：<code>StageOwnerRowsAndBases → 扇出 expert 基址 → barrier → RunPartialPipeline → PublishOwnerConsumed → WaitSourcePartials → FinalizeOutput</code>。</li>
+<li><code>L196 起 StageOwnerRowsAndBases</code>：把 <code>recvX</code> 的行按专家基址放进本卡窗口的 ownerStage 区。</li>
+<li><code>L588-612</code>：前 <code>serverNum</code> 个 AIV 做 server 间发送；其余按 server 分组处理 packet；核不够时 <code>RunRoundRobinPipeline</code> 回退。</li>
+<li><code>L614-619 WaitSourcePartials</code>；<code>L621 起 FinalizeOutput</code>：按 token 汇总各源 server 的 partial，写 <code>xOut</code>。</li>
+</ul>
+</div>
+</div>
+<div class="verdict diff"><b>判定：不同。</b>对标 combine 依赖 dispatch 在窗口里留下的 inner/outer 计数表，先在窗口内做 server 内归约，再做 server 间 alltoall；本仓的 plan 已经记录了每个 token 发往哪个 server（<code>packetSlot</code>/<code>sourceReturnBase</code>），所以 combine 可以直接把 partial 按 token 回送到源 proxy，最后在源侧按 token 求和，不需要 IPC 归约表和 <code>SumToWindow</code> 那一步。</div>
+
+<h2 id="s10">S10 布局常量与对齐</h2>
+<table>
+<tr><th style="width:190px">项</th><th>对标仓</th><th>本仓</th></tr>
+<tr><td>token/记录长度</td><td><code>tokenStructLen = 32 + h*2 + RoundUp(k,8)*4*2 + 32</code>（<code>D:334-340</code>）</td><td><code>DispatchRecordStride = AlignUp32(AlignUp32(h*2) + k*8)</code>（<code>plan.h:298-305</code>）</td></tr>
+<tr><td>结构内偏移</td><td><code>tokenOffset=32</code>，exp/weight/scale 依次排（<code>D:351-354</code>）</td><td>batch header 32B + packetMeta 12B 后是记录区；memberMeta 独立段</td></tr>
+<tr><td>窗口切分</td><td><code>halfWinSize = 200MB</code>，<code>dataSpaceSize = halfWinSize - 1MB</code>（<code>D:291-294</code>）；<code>serverSizeOnWin = dataSpaceSize/serverNum</code>，4K 对齐（<code>D:326-327</code>）</td><td>A3 窗口常量在 <code>window_layout.h:115-145</code>：<code>kMteStateWinSize=4MB</code>、<code>kNotifyDispatchSize=102MB</code>、<code>kLlStateSize=512KB</code>、<code>kAivCount=72</code>；数据区从 <code>kDataOffset</code> 起</td></tr>
+<tr><td>分块</td><td>无分块，一次发完全部 token</td><td><code>DISPATCH_CHUNK_TARGET_BYTES=128KB</code>；<code>packets = 128KB/recordStride</code>，上限 <code>maxBs</code>（<code>plan.h:18、287-296</code>）</td></tr>
+<tr><td>对齐</td><td>32B（token/scale/flag 段）</td><td>32B 基准（<code>plan.h:20</code>），记录尾按 32B 补齐；batch 头 32B 静态断言（<code>plan.h:249</code>）</td></tr>
+</table>
+<div class="verdict part"><b>判定：原则相同，公式不同。</b>两者都必须让每个可 RDMA 的单元按 32B/64B 对齐、并让接收侧能靠固定偏移解析；差异来自元数据需求：对标把 exp/weight/scale 内联，本仓把 member 表独立、token 记录只保留 <code>h*2 + k*8</code>。因此本仓 <code>recordStride=14400</code>，对标 <code>tokenStructLen=14464</code>（均为 h=7168、k=8 按公式计算）。</div>
+
+<h2 id="same">为什么这些地方必须相同</h2>
+<table>
+<tr><th style="width:210px">相同点</th><th>原因</th><th>证据</th></tr>
+<tr><td>对端窗口地址语义</td><td>AiRMA WQE 写的是远端 VA；AIV 不能把对端设备指针当本地地址拷贝。若改成“本地拷贝到对端”，在跨机时根本没有可解引用的本地地址。</td><td>对标 <code>D:147-159</code>；本仓 <code>cam_moe_layered_comm.h:74-101</code></td></tr>
+<tr><td>目标 rank = 目标 server 的同号 rank</td><td>分层拓扑只给同号卡布线（level1:hierarchy），跨机代理就是“同号卡”；用别的 rank 会解析到未建链或跨设备地址。</td><td>对标 <code>D:1213</code>；本仓 <code>dispatch.cpp:544</code></td></tr>
+<tr><td>先写数据、flush、再发 flag</td><td>WQE 由网卡从 GM 取源；AIV 刚写的数据若未写回，网卡可能读到旧值。flag 必须后到，否则对端会在数据未落地时开始消费。</td><td>本仓 <code>dispatch.cpp:548-575</code>；对标通过窗口写入 + 结束 flag 的顺序保证（<code>D:1236-1240</code>）</td></tr>
+<tr><td>A3 = MTE + AIV_ENGINE</td><td>A3 的 tiling key 只允许 MTE；hierarchy 的链路声明与 AIV 引擎上下文由 MC2 CC tiling 建立，kernel 才能拿到 <code>aiRMAInfo</code>。</td><td><code>DT:812-830</code>；本仓三个 tiling 的 <code>SetCommEngine(AIV_ENGINE)</code></td></tr>
+</table>
+
+<h2 id="diff">差异汇总与设计权衡</h2>
+<table>
+<tr><th style="width:170px">差异</th><th>对标做法</th><th>本仓做法</th><th>收益</th><th>代价/风险</th></tr>
+<tr><td>控制面位置</td><td>dispatch kernel 内算计数/行号</td><td>独立 notify 产 plan</td><td>dispatch 变纯数据面；dispatch/combine 共享一份行布局</td><td>多一次 kernel、plan 与 base-ack 往返；plan 错则全链路错</td></tr>
+<tr><td>记录布局</td><td>tokenStruct 内联 topk/scale</td><td>token 记录 + 独立 memberMeta</td><td>owner 直接按 <code>expertRow</code> 写行</td><td>元数据多一次扇出拷贝</td></tr>
+<tr><td>机内搬运</td><td>IPC 共享内存 + Ipc2Out</td><td>窗口扇出 + owner 直读</td><td>少一次 window→IPC→output 拷贝</td><td>每个 owner 解析一份元数据；窗口布局更复杂</td></tr>
+<tr><td>发送粒度</td><td>逐 token，一次发完</td><td>128KB 分块，每块 flag</td><td>WQE/门铃更少；在途字节可控</td><td>分块状态机、flag 管理更复杂</td></tr>
+<tr><td>窗口复用</td><td>bufferId 双半区 + magic</td><td>epoch + REUSABLE 握手</td><td>不需要双倍窗口</td><td>多一次握手；依赖对端及时回 flag</td></tr>
+<tr><td>combine 归约</td><td>inner/outer 表 + SumToWindow/SumToServer</td><td>plan 行基址 + partial 直发 + 源侧求和</td><td>跳过 IPC 归约表</td><td>partial 的寻址完全依赖 plan 的 token→server 映射</td></tr>
+</table>
+<div class="note">
+一句话概括：<b>对标仓是“边搬边算”，本仓是“先算后搬”。</b>notify 把“谁发到哪个 server、落在哪一行、回来写到哪”全部固定成 plan；dispatch/combine 因此可以更简单、更批量，但整条链路对 plan 的依赖更强。
+</div>
+
+<h2 id="risk">未验证项与风险</h2>
+<table>
+<tr><th style="width:230px">项</th><th>状态</th><th>说明</th></tr>
+<tr><td>507035（vector core exception）</td><td><span class="tag t-tbd">待验证</span></td><td><code>3cd5754</code> 已提交 flush + member 边界修复，尚未运行；本页不把它写成“已修复”</td></tr>
+<tr><td>分块发送的页边界</td><td><span class="tag t-inf">推断</span></td><td>本仓每块 9 条记录，页大小由 <code>window_layout.h</code> 的常量决定；跨块复用依赖 REUSABLE，运行日志需确认没有覆盖在途页</td></tr>
+<tr><td>plan 与窗口复用的一致性</td><td><span class="tag t-inf">推断</span></td><td>plan 的 epoch 与窗口页轮次必须一致；不一致会表现为“行号对但数据是上一轮”</td></tr>
+<tr><td>A3 无 hcomm 上下文的运行时依据</td><td><span class="tag t-inf">推断</span></td><td>“<code>HcclEngineCtxGet</code> 返回 <code>HCCL_E_PARA</code>”目前只见于代码注释，未拿到运行日志直接佐证；<code>deep_ep.cpp:134-135</code> 只证明 A3 不进入该分支</td></tr>
+</table>
+
+<h2>证据索引</h2>
+<p class="small">
+对标仓（前缀 <code>D:\trae_codes\ops\ops-transformer\mc2\</code>）：<code>moe_distribute_dispatch_v2/op_kernel/arch22/moe_distribute_dispatch_v2_layered.h</code>、<code>.../moe_distribute_dispatch_v2_a3.cpp</code>、<code>.../op_host/op_tiling/arch22/moe_distribute_dispatch_v2_tiling_arch22.cpp</code>、<code>.../op_kernel/arch22/moe_distribute_dispatch_v2_tiling_key.h</code>、<code>moe_distribute_combine_v2/op_kernel/arch22/moe_distribute_combine_v2_layered.h</code>、<code>.../op_host/op_tiling/moe_distribute_combine_v2_tiling.cpp</code>、<code>.../op_host/op_tiling/moe_distribute_check_win_size.h</code>。<br>
+本仓（前缀 <code>d:\trae_codes\1124\sgl-kernel-npu\</code>）：<code>csrc/deepep/deep_ep.cpp</code>、<code>csrc/deepep/ops/op_kernel/cam_moe_dispatch_normal_layered.cpp</code>、<code>.../cam_moe_combine_normal_layered.cpp</code>、<code>.../notify_dispatch_normal_layered.cpp</code>、<code>.../cam_moe_layered_comm.h</code>、<code>csrc/deepep/ops/common/include/cam_moe_layered_plan.h</code>、<code>.../window_layout.h</code>、三个 <code>op_host/*_tiling.cc</code> 与 <code>op_api/aclnn_*_layered.cpp</code>。
+</p>
+<p class="small">行号以生成本页时的本地副本为准；引用原则：只写能在源码里逐行核对的事实，设计动机未直接写明处标 <span class="tag t-inf">推断</span>。</p>
+</main>
+</div>
+</body>
+</html>

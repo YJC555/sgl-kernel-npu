@@ -22,6 +22,8 @@ constexpr uint32_t ALIGN_BYTES = 32U;
 // conservative isolation granularity for the supported Ascend devices.
 constexpr uint32_t CACHE_LINE_ISOLATION_BYTES = 128U;
 constexpr uint32_t CONTROL_FLAG_STRIDE = CACHE_LINE_ISOLATION_BYTES;
+// Short flag writes from different AIVs must not share a cache line.
+constexpr uint64_t COMBINE_FLAG_STRIDE = 64U;
 
 enum class Phase : uint32_t {
     CONTROL_COUNT_READY = 1,
@@ -553,10 +555,15 @@ CAM_MOE_LAYERED_INLINE constexpr uint64_t PhaseFlagOffset(const WindowLayout &l,
 }
 CAM_MOE_LAYERED_INLINE WindowLayout MakeWindowLayout(uint32_t expertNum, uint32_t worldSize, uint32_t ranksPerServer,
                                                      uint32_t serverNum, uint32_t rounds, uint32_t slots,
-                                                     uint32_t recordStride, uint32_t partialStride, uint32_t topk,
-                                                     bool hybridDeployment = false)
+                                                     uint32_t recordStride, uint32_t topk, uint32_t hidden,
+                                                     uint32_t elementBytes, bool hybridDeployment = false)
 {
     WindowLayout l{};
+    // recordStride already encodes hidden * elementBytes; the raw values are
+    // retained in the signature for the Combine overlay layout and for callers
+    // that mirror this arithmetic.
+    (void)hidden;
+    (void)elementBytes;
     const uint32_t expertsPerServer = expertNum / serverNum;
     l.controlStride = AlignUp64(AllRoundCountPayloadBytes(rounds, expertsPerServer), CACHE_LINE_ISOLATION_BYTES);
     l.baseAckStride = AlignUp64(AllRoundBasePayloadBytes(rounds, expertsPerServer), CACHE_LINE_ISOLATION_BYTES);
@@ -625,17 +632,32 @@ CAM_MOE_LAYERED_INLINE WindowLayout MakeWindowLayout(uint32_t expertNum, uint32_
     l.dispatchPipelineFlagOffset = AlignUp64(l.dispatchFanoutOffset + l.dispatchFanoutBytes);
     l.dispatchPipelineFlagBytes = static_cast<uint64_t>(serverNum) * ranksPerServer *
                                   (static_cast<uint64_t>(l.dispatchMaxChunks) + 2U) * sizeof(uint64_t);
-    l.partialOffset = AlignUp64(l.dispatchPipelineFlagOffset + l.dispatchPipelineFlagBytes);
-    l.localPartialBytes =
-        static_cast<uint64_t>(ranksPerServer) * ranksPerServer * serverNum * serverNum * slots * partialStride;
-    l.returnPartialOffset = AlignUp64(l.partialOffset + l.localPartialBytes);
-    l.returnPartialBytes = static_cast<uint64_t>(ranksPerServer) * serverNum * serverNum * slots * partialStride;
-    l.stateOffset = AlignUp64(l.returnPartialOffset + l.returnPartialBytes);
+    // State flags are fixed-size and always resident, so they live in the
+    // static arena right after the dispatch pipeline flags. Combine re-lays its
+    // overlay on top of partialOffset and grows upward with the exact runtime
+    // owner capacity, which must therefore sit above the whole static arena.
+    l.stateOffset = AlignUp64(l.dispatchPipelineFlagOffset + l.dispatchPipelineFlagBytes);
     l.stateLaneStride = 16U + static_cast<uint64_t>(ranksPerServer) * ranksPerServer + l.dispatchMaxChunks;
     // Flags are deliberately separate from payload. A receiver never treats
     // a record as readable until its phase flag reaches the matching epoch.
-    l.requiredBytes = AlignUp64(l.stateOffset + static_cast<uint64_t>(serverNum) * serverNum * rounds *
-                                                    l.stateLaneStride * sizeof(uint64_t));
+    const uint64_t stateBytes =
+        static_cast<uint64_t>(serverNum) * serverNum * rounds * l.stateLaneStride * sizeof(uint64_t);
+    // The Combine overlay is dynamic: no worst-case reserve is carved out here.
+    // combine tiling rejects a call only when partialOffset + the exact overlay
+    // exceeds the registered window capacity.
+    // Align to COMBINE_FLAG_STRIDE (64), not the 32-byte ALIGN_BYTES default:
+    // the Combine overlay's flag lanes require 64-byte alignment, and the
+    // host-side mirror (CombineOverlayReserveBytesChecked) computes relative
+    // offsets; a 32-aligned base would shift the absolute 64-align boundaries
+    // and make the mirror disagree with MakeCombineWindowLayout by 32 bytes.
+    l.partialOffset = AlignUp64(l.stateOffset + stateBytes, COMBINE_FLAG_STRIDE);
+    l.localPartialBytes = 0U;
+    l.returnPartialOffset = AlignUp64(l.partialOffset + l.localPartialBytes);
+    l.returnPartialBytes = 0U;
+    // requiredBytes is the fixed static arena size (excluding the Combine
+    // overlay), so the window capacity check never depends on a worst-case
+    // overlay that the actual call may not need.
+    l.requiredBytes = AlignUp64(l.returnPartialOffset + l.returnPartialBytes);
     return l;
 }
 
@@ -679,9 +701,6 @@ struct CombineWindowLayout {
     uint64_t consumedFlagStageOffset;
     uint64_t requiredBytes;
 };
-
-// Short flag writes from different AIVs must not share a cache line.
-constexpr uint64_t COMBINE_FLAG_STRIDE = 64U;
 
 CAM_MOE_LAYERED_INLINE CombineWindowLayout MakeCombineWindowLayout(const WindowLayout &base, uint32_t serverNum,
                                                                    uint32_t ranksPerServer, uint32_t localExperts,

@@ -33,7 +33,9 @@ constexpr uint32_t ATTR_OWNER_CAPACITY = 11U;
 constexpr uint32_t ATTR_INVOCATION_ID = 12U;
 constexpr uint32_t ATTR_WINDOW_CAPACITY = 13U;
 constexpr uint32_t MAX_SERVERS = 32U;
-constexpr uint32_t MAX_RANKS_PER_SERVER = 8U;
+// A3 超节点单节点 16 卡；原来按 8 卡节点写的上限会让 16 卡的 combine tiling
+// 直接失败（Failed to execute tiling function），而 dispatch 侧没有这个限制。
+constexpr uint32_t MAX_RANKS_PER_SERVER = 16U;
 constexpr uint32_t MAX_TOPK = 16U;
 constexpr uint32_t MAX_HIDDEN = 8192U;
 constexpr uint64_t WORKSPACE_MIN_BYTES = 16ULL * 1024ULL * 1024ULL;
@@ -63,9 +65,13 @@ bool Shape2D(const gert::StorageShape *shape, int64_t &d0, int64_t &d1)
     return d0 >= 0 && d1 > 0;
 }
 
-void ConfigureMc2(CamMoeCombineNormalLayeredTilingData *data, const std::string &epGroup, const std::string &tpGroup)
+void ConfigureMc2(CamMoeCombineNormalLayeredTilingData *data, const std::string &epGroup, const std::string &tpGroup,
+                  bool crossServer)
 {
-    AscendC::Mc2CcTilingConfig config(epGroup, 8U, "AlltoAll=level0:fullmesh;level1:pairwise");
+    // 与 dispatch 一致: 跨机分层只连同号卡, 扁平 fullmesh/pairwise 会全交叉建链。
+    const char *algConfig = crossServer ? "AlltoAll=level1:hierarchy"
+                                        : "AlltoAll=level0:fullmesh;level1:pairwise";
+    AscendC::Mc2CcTilingConfig config(epGroup, 8U, algConfig);
     config.SetCommEngine(mc2tiling::AIV_ENGINE);
     config.GetTiling(data->normal.mc2InitTiling);
     config.GetTiling(data->normal.mc2CcTiling1);
@@ -81,6 +87,7 @@ namespace optiling {
 static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *context)
 {
     const char *node = context->GetNodeName();
+    const int64_t rank = Attr(context, ATTR_EP_RANK);
     auto *data = context->GetTilingData<CamMoeCombineNormalLayeredTilingData>();
     auto *roceContextDesc = context->GetInputDesc(ROCE_CONTEXT_INDEX);
     auto *recvDesc = context->GetInputDesc(RECV_X_INDEX);
@@ -98,7 +105,6 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
                     OP_LOGE(node, "layered_plan must contain PlanHeader"), return GRAPH_FAILED);
 
     const int64_t world = Attr(context, ATTR_EP_WORLD);
-    const int64_t rank = Attr(context, ATTR_EP_RANK);
     const int64_t experts = Attr(context, ATTR_EXPERTS);
     const int64_t ranksPerServer = Attr(context, ATTR_RANKS_PER_SERVER);
     const int64_t topk = Attr(context, ATTR_TOPK);
@@ -130,7 +136,17 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
                         static_cast<uint64_t>(maxBs) > std::numeric_limits<uint32_t>::max() ||
                         static_cast<uint64_t>(rows) > std::numeric_limits<uint32_t>::max() ||
                         static_cast<uint64_t>(hidden) > std::numeric_limits<uint32_t>::max() || !rowBoundFits,
-                    OP_LOGE(node, "invalid normal-layered combine topology or attrs"), return GRAPH_FAILED);
+                    OP_LOGE(node,
+                            "invalid normal-layered combine topology or attrs: world=%ld rank=%ld experts=%ld "
+                            "rps=%ld topk=%ld maxBs=%ld ownerCapacity(globalCombineRows)=%ld invocationId=%ld "
+                            "windowCapacity=%ld rows=%ld outRows=%ld hidden=%ld maxLocalRows=%lu rowBoundFits=%d",
+                            static_cast<long>(world), static_cast<long>(rank), static_cast<long>(experts),
+                            static_cast<long>(ranksPerServer), static_cast<long>(topk), static_cast<long>(maxBs),
+                            static_cast<long>(ownerCapacity), static_cast<long>(invocationId),
+                            static_cast<long>(windowCapacity), static_cast<long>(rows), static_cast<long>(outRows),
+                            static_cast<long>(hidden), static_cast<unsigned long>(maxLocalRows),
+                            static_cast<int>(rowBoundFits)),
+                    return GRAPH_FAILED);
 
     auto &l = data->layered;
     l.epWorldSize = static_cast<uint32_t>(world);
@@ -154,7 +170,7 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
     l.partialStride = CamMoeLayered::PartialRecordStride(l.h, l.elementBytes);
     OP_TILING_CHECK(!CamMoeLayeredHost::ValidWindowInputArithmetic(l.moeExpertNum, l.epWorldSize, l.ranksPerServer,
                                                                    l.serverNum, l.physicalRounds, l.slotsPerServer, l.k,
-                                                                   l.recordStride, l.partialStride),
+                                                                   l.recordStride, l.h, l.elementBytes),
                     OP_LOGE(node, "normal-layered combine window arithmetic overflows"), return GRAPH_FAILED);
     const uint64_t controlStride = CamMoeLayered::AlignUp64(
         CamMoeLayered::AllRoundCountPayloadBytes(l.physicalRounds, l.moeExpertNum / l.serverNum),
@@ -163,8 +179,8 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
                     OP_LOGE(node, "normal-layered combine control stride overflow"), return GRAPH_FAILED);
     l.controlStride = static_cast<uint32_t>(controlStride);
     const auto window = CamMoeLayered::MakeWindowLayout(l.moeExpertNum, l.epWorldSize, l.ranksPerServer, l.serverNum,
-                                                        l.physicalRounds, l.slotsPerServer, l.recordStride,
-                                                        l.partialStride, l.k, l.isHybridDeployment != 0U);
+                                                        l.physicalRounds, l.slotsPerServer, l.recordStride, l.k, l.h,
+                                                        l.elementBytes, l.isHybridDeployment != 0U);
     l.totalWinSize = Mc2TilingUtils::GetMaxWindowSize();
     if (windowCapacity > 0) {
         l.totalWinSize = std::min(l.totalWinSize, static_cast<uint64_t>(windowCapacity));
@@ -196,9 +212,14 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
     const auto combineWindow =
         CamMoeLayered::MakeCombineWindowLayout(window, l.serverNum, l.ranksPerServer, l.moeExpertNum / l.epWorldSize,
                                                data->ownerCapacity, l.maxBs, l.h, l.elementBytes);
+    // Static arena and the runtime-exact Combine overlay must both fit the
+    // registered window. combineWindow.requiredBytes already includes
+    // partialOffset, so it is the true dynamic footprint: this is the only
+    // capacity check that depends on the actual invocation, not on a
+    // worst-case reserve.
     OP_TILING_CHECK(
         combineWindow.requiredBytes != checkedCombineBytes || combineWindow.requiredBytes < window.partialOffset ||
-            combineWindow.requiredBytes > l.totalWinSize ||
+            window.requiredBytes > l.totalWinSize || combineWindow.requiredBytes > l.totalWinSize ||
             combineWindow.ownerStageOffset % CamMoeLayered::ALIGN_BYTES != 0U ||
             combineWindow.expertBaseOffset % CamMoeLayered::ALIGN_BYTES != 0U ||
             combineWindow.expertBaseStride % CamMoeLayered::ALIGN_BYTES != 0U ||
@@ -215,7 +236,13 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
             combineWindow.serverFlagStageOffset % CamMoeLayered::COMBINE_FLAG_STRIDE != 0U ||
             combineWindow.sourceFlagStageOffset % CamMoeLayered::COMBINE_FLAG_STRIDE != 0U ||
             combineWindow.consumedFlagStageOffset % CamMoeLayered::COMBINE_FLAG_STRIDE != 0U,
-        OP_LOGE(node, "normal-layered combine window exceeds capacity or alignment"), return GRAPH_FAILED);
+        OP_LOGE(node,
+                "normal-layered combine window exceeds capacity or alignment "
+                "(requiredBytes=%lu combineBytes=%lu totalWinSize=%lu)",
+                static_cast<unsigned long>(window.requiredBytes),
+                static_cast<unsigned long>(combineWindow.requiredBytes),
+                static_cast<unsigned long>(l.totalWinSize)),
+        return GRAPH_FAILED);
     l.activeWindowBytes = combineWindow.requiredBytes;
     l.windowRequiredBytes = combineWindow.requiredBytes;
 
@@ -231,7 +258,7 @@ static ge::graphStatus CamMoeCombineNormalLayeredTiling(gert::TilingContext *con
     auto *tpGroup = attrs == nullptr ? nullptr : attrs->GetAttrPointer<char>(ATTR_TP_GROUP);
     OP_TILING_CHECK(epGroup == nullptr || tpGroup == nullptr, OP_LOGE(node, "communication group missing"),
                     return GRAPH_FAILED);
-    ConfigureMc2(data, std::string(epGroup), std::string(tpGroup));
+    ConfigureMc2(data, std::string(epGroup), std::string(tpGroup), l.serverNum > 1U);
     auto platform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint64_t aiv = platform.GetCoreNumAiv();
     platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, l.totalUbSize);

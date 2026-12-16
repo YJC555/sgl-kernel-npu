@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string>
 
@@ -59,9 +60,15 @@ bool Shape2D(const gert::StorageShape *shape, int64_t &d0, int64_t &d1)
     return d0 >= 0 && d1 > 0;
 }
 
-void ConfigureMc2(CamMoeDispatchNormalLayeredTilingData *data, const std::string &epGroup, const std::string &tpGroup)
+void ConfigureMc2(CamMoeDispatchNormalLayeredTilingData *data, const std::string &epGroup, const std::string &tpGroup,
+                  bool crossServer)
 {
-    AscendC::Mc2CcTilingConfig config(epGroup, 8U, "AlltoAll=level0:fullmesh;level1:pairwise");
+    // 跨机分层链路必须声明 level1:hierarchy, 让 HCCL 只连同号卡; 扁平
+    // fullmesh/pairwise 会让每张卡去连对端全部 16 张卡, 在只布线同号卡的
+    // 场景下多余链路 120s 超时。
+    const char *algConfig = crossServer ? "AlltoAll=level1:hierarchy"
+                                        : "AlltoAll=level0:fullmesh;level1:pairwise";
+    AscendC::Mc2CcTilingConfig config(epGroup, 8U, algConfig);
     config.SetCommEngine(mc2tiling::AIV_ENGINE);
     config.GetTiling(data->normal.mc2InitTiling);
     config.GetTiling(data->normal.mc2CcTiling1);
@@ -149,7 +156,7 @@ static ge::graphStatus CamMoeDispatchNormalLayeredTiling(gert::TilingContext *co
     l.partialStride = CamMoeLayered::PartialRecordStride(l.h, l.elementBytes);
     OP_TILING_CHECK(!CamMoeLayeredHost::ValidWindowInputArithmetic(l.moeExpertNum, l.epWorldSize, l.ranksPerServer,
                                                                    l.serverNum, l.physicalRounds, l.slotsPerServer, l.k,
-                                                                   l.recordStride, l.partialStride),
+                                                                   l.recordStride, l.h, l.elementBytes),
                     OP_LOGE(node, "normal-layered dispatch window arithmetic overflows"), return GRAPH_FAILED);
     const uint64_t controlStride = CamMoeLayered::AlignUp64(
         CamMoeLayered::AllRoundCountPayloadBytes(l.physicalRounds, l.moeExpertNum / l.serverNum),
@@ -158,8 +165,8 @@ static ge::graphStatus CamMoeDispatchNormalLayeredTiling(gert::TilingContext *co
                     OP_LOGE(node, "normal-layered dispatch control stride overflow"), return GRAPH_FAILED);
     l.controlStride = static_cast<uint32_t>(controlStride);
     const auto window = CamMoeLayered::MakeWindowLayout(l.moeExpertNum, l.epWorldSize, l.ranksPerServer, l.serverNum,
-                                                        l.physicalRounds, l.slotsPerServer, l.recordStride,
-                                                        l.partialStride, l.k, l.isHybridDeployment != 0U);
+                                                        l.physicalRounds, l.slotsPerServer, l.recordStride, l.k, l.h,
+                                                        l.elementBytes, l.isHybridDeployment != 0U);
     l.totalWinSize = Mc2TilingUtils::GetMaxWindowSize();
     const uint64_t maxProxyRank =
         (static_cast<uint64_t>(l.serverNum) - 1U) * l.ranksPerServer + (l.ranksPerServer - 1U);
@@ -249,7 +256,7 @@ static ge::graphStatus CamMoeDispatchNormalLayeredTiling(gert::TilingContext *co
     auto *tpGroup = attrs == nullptr ? nullptr : attrs->GetAttrPointer<char>(ATTR_TP_GROUP);
     OP_TILING_CHECK(epGroup == nullptr || tpGroup == nullptr, OP_LOGE(node, "communication group missing"),
                     return GRAPH_FAILED);
-    ConfigureMc2(data, std::string(epGroup), std::string(tpGroup));
+    ConfigureMc2(data, std::string(epGroup), std::string(tpGroup), l.serverNum > 1U);
     auto platform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint64_t aiv = platform.GetCoreNumAiv();
     platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, l.totalUbSize);

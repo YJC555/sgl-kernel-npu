@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>02 · clone 下来的基线缺什么</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:20px 0 8px;color:#c9d3e3}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+pre{background:#12161d;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12.5px;line-height:1.55}
+.tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid}
+.t-ok{color:var(--ok);border-color:#234a2c;background:#14211a}
+.t-inf{color:var(--warn);border-color:#4a3a12;background:#211c10}
+.t-tbd{color:var(--bad);border-color:#4a1f1f;background:#211414}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.warn{border-left:3px solid var(--warn);background:#1f1b10;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#e8dcc0}
+.small{font-size:12.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么（本页）</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+  <h3>本页跳转</h3>
+  <a href="#what">02.1 基线是什么</a>
+  <a href="#has">02.2 基线已经有什么</a>
+  <a href="#gap">02.3 缺什么（G1–G11）</a>
+  <a href="#order">02.4 为什么是这个修复顺序</a>
+</nav>
+<main>
+<h1>02 · clone 下来的基线缺什么</h1>
+<div class="sub">基线：<code>2020900 restruct</code>（2026-10-29，作者 y0hang）· 对比对象：<a href="C-reference.html">01 页</a> 的 ops-transformer A3 分层实现</div>
+
+<div class="note">
+<b>先纠正一个容易说错的判断：</b>基线不是“没有分层实现”。基线里 <code>cam_moe_*_layered.cpp</code>、<code>cam_moe_layered_comm.h</code>、三个 <code>*_layered_tiling.cc</code>、A3 窗口常量都在，<code>deep_ep.cpp</code> 的 <code>layered_mode</code> 分支也已经能从 A3 进入。<b>缺的是“在 A3 双机上真正跑对”所需要的声明、地址语义、扇出目标、边界保护、可观测性和运行脚手架。</b>
+</div>
+
+<h2 id="what">02.1 基线是什么</h2>
+<table>
+<tr><th style="width:180px">项</th><th>值</th></tr>
+<tr><td>commit</td><td><code>2020900 restruct</code>（2026-10-29）</td></tr>
+<tr><td>能力定位</td><td>从原 <code>sgl-kernel-npu</code> 重构出 layered 目录结构；A5 路径按 <code>__DAV_C310__</code> 编译；A3 只保留了骨架与部分条件分支</td></tr>
+<tr><td>可直接运行</td><td>否。没有 <code>test_internode_a3.py</code>、<code>run_test_internode_a3.sh</code>、<code>rebuild_deepep.sh</code>、<code>run_a3_layered.sh</code></td></tr>
+<tr><td>代码规模（到当前 HEAD）</td><td>18 文件，+2840 / −178；其中测试 755 行、脚本 549 行、notify 603 行、dispatch 458 行、comm.h 265 行</td></tr>
+</table>
+
+<h2 id="has">02.2 基线已经有什么（避免把“已有”说成“新增”）</h2>
+<table>
+<tr><th style="width:46%">已有</th><th>证据</th><th>状态</th></tr>
+<tr><td>三个 layered kernel 文件</td><td><code>git ls-tree -r 2020900 -- csrc/deepep/ops/op_kernel</code> 可列出 dispatch/notify/combine</td><td><span class="tag t-ok">已证实</span></td></tr>
+<tr><td>op_host tiling / OpDef / aclnn 外壳</td><td>同目录树列出 <code>*_tiling.cc</code>、<code>aclnn_*_layered.cpp</code></td><td><span class="tag t-ok">已证实</span></td></tr>
+<tr><td>A3 窗口常量（<code>kAivCount=72</code> 等）</td><td><code>git diff 2020900..a5_layered -- window_layout.h</code> 为空</td><td><span class="tag t-ok">已证实</span></td></tr>
+<tr><td>A3 分支的 AiRMA 发送骨架</td><td>基线 <code>comm.h</code> 中已有 <code>#ifndef __DAV_C310__</code> 的 <code>PostRdmaSend</code> 结构</td><td><span class="tag t-ok">已证实</span></td></tr>
+<tr><td>主机侧 <code>layered_mode</code> 判定</td><td>基线 <code>deep_ep.cpp</code>：<code>isA3OrA5 &amp;&amp; DEEPEP_LAYERED_RANKS_PER_SERVER</code></td><td><span class="tag t-ok">已证实</span></td></tr>
+<tr><td>combine 与 dispatch 的调用点</td><td>基线已有 <code>if (layered_mode)</code> 分支与 <code>EXEC_NPU_CMD</code></td><td><span class="tag t-ok">已证实</span></td></tr>
+</table>
+<p class="small">结论：这是一次“把半成品骨架修成可用实现”的工作，不是“从零写分层通信”。后续所有改动都应放在这个前提下理解。</p>
+
+<h2 id="gap">02.3 缺什么：G1–G11（编号与 <a href="A-changes.html">03 页</a>一一对应）</h2>
+<table>
+<tr><th style="width:46px">#</th><th style="width:190px">缺口</th><th>基线怎么做的</th><th>对标仓怎么做的</th><th>不补的后果</th></tr>
+<tr><td>G1</td><td>A3 入口与 A5 上下文隔离</td><td><code>deep_ep.cpp</code> 已有 <code>layered_mode</code> 判定，但 host 仍按 A5 路径进入 hcomm 引擎上下文；<code>#if defined(__DAV_C310__) &amp;&amp; ...</code> 整块包住 A5 逻辑</td><td>A3 走 MC2 CC tiling，不创建 hcomm 引擎上下文（<code>layeredEngineSoc == ASCEND950</code> 才建）</td><td>A3 构建缺符号声明/行为不明确；host 侧错误难定位</td></tr>
+<tr><td>G2</td><td>跨机建链声明</td><td>dispatch/combine/notify tiling 一律 <code>"AlltoAll=level0:fullmesh;level1:pairwise"</code></td><td>arch22 分层用 <code>AlltoAll=level1:hierarchy</code> + <code>AIV_ENGINE</code>（<code>SetHcommCfg</code>）</td><td>每张卡去连对端 16 张卡；只布线同号卡时多余链路 120s 超时</td></tr>
+<tr><td>G3</td><td>notify 16MB workspace 与返回值检查</td><td>只申请 16MB 计数区；<code>SetComm</code> 返回 void，<code>GetTiling</code> 结果不检查</td><td>arch22 <code>SetA2RuntimeConfig</code> 在 workspace 头部预留系统区，计数区追加在后；tiling 产物失败即返回</td><td>MC2 初始化资源不足或半初始化；半填 tiling 进入 kernel 后表现为不透明的 HCCL 资源错误</td></tr>
+<tr><td>G4</td><td>接收窗口地址语义</td><td><code>WindowIn(rank)</code> 调 <code>GetBaseWindAddrByRankId(context_, rank, rankId_)</code>：按 rank 做基址 + 偏移</td><td><code>GetWindowInAddrByRankId</code>：本 rank 用 <code>localWindowsIn</code>，对端用 <code>remoteRes[rank]-&gt;nextDevicePtr-&gt;windowsIn</code></td><td>RDMA 目标 VA 不是对端实际注册地址，WQE 写错位置</td></tr>
+<tr><td>G5</td><td>发送源可见性（flush）</td><td><code>SendMetadata</code> 直接把 AIV 刚写的 batch 交给 WQE</td><td>先把 token 完整写入 <code>WindowOut</code> 并加屏障（<code>cacheWriteThrough</code>），再逐 token 发</td><td>WQE 从 GM 取源，读到上一轮残留；header 对、member 错</td></tr>
+<tr><td>G6</td><td>owner 扇出目标</td><td>用 <code>sourceServer</code> 拼 proxy rank</td><td>目标必须是本 server 的同号 proxy（<code>sourceServer_ * ranksPerServer + proxy</code>）</td><td>解析到对端节点地址 → MTE 访问跨设备内存 → 507035</td></tr>
+<tr><td>G7</td><td>member 边界</td><td><code>memberCount</code> 未与 <code>k</code> 比较；<code>compactRows[kMaxTopk]</code> 无上界判断</td><td>按 token/专家结构解析，越界即停</td><td>垃圾 member → <code>compactRows[16]</code> 越界写 → vector core exception</td></tr>
+<tr><td>G8</td><td>combine 入口 key</td><td>未在 kernel 里声明 <code>TILING_KEY_IS(13000)</code></td><td>tiling <code>SetTilingKey(13000)</code> 与 kernel 入口一致</td><td>只生成 key-0 入口，<code>_13000</code> funcEntry 缺失，combine 无法执行</td></tr>
+<tr><td>G9</td><td>可观测性</td><td>无 <code>[ln-host]</code>/<code>[ln]</code> 打点；kernel <code>printf</code> 被 <code>ASCENDC_DUMP=0</code> 裁掉</td><td>对标仓靠 tiling 与运行结果定位，没有本仓这套逐跳探针</td><td>失败只能看到 507035 或挂起，无法判断在哪一跳</td></tr>
+<tr><td>G10</td><td>运行脚手架</td><td>无测试文件、无双机启动脚本、无编译安装脚本</td><td>有 st 测试执行器与 utils 可参考</td><td>无法复现、无法回归、每次靠手工命令</td></tr>
+<tr><td>G11</td><td>host 上下文对 A3 的兼容</td><td><code>cam_moe_layered_comm_context.cpp</code> 在 server 内没有 UB_MEM link 时直接中止</td><td>A3 该场景属正常：降级选协议、<code>continue</code>，不中止</td><td>host 侧启动即失败，且错误信息指向不到 A3 的真实原因</td></tr>
+</table>
+
+<h2 id="order">02.4 为什么修复顺序是“声明 → 地址 → 计划 → 传输 → 消费 → 校验”</h2>
+<table>
+<tr><th style="width:56px">顺序</th><th>先修什么</th><th>理由</th><th>对应缺口</th></tr>
+<tr><td>1</td><td>入口、tiling 声明与 workspace</td><td>声明错，HCCL 连路都建不起来，后面所有现象都不可解释</td><td>G1 / G2 / G3</td></tr>
+<tr><td>2</td><td>窗口地址</td><td>地址不对，RDMA 会把数据写到错误 VA，校验必然失败</td><td>G4</td></tr>
+<tr><td>3</td><td>notify 计划与可观测性</td><td>行基址、包数、成员数是 dispatch/combine 的输入；没有打点则计划错也无从判断</td><td>G3 / G9</td></tr>
+<tr><td>4</td><td>传输（flush、扇出目标）</td><td>计划对但落地内容错，才轮到缓存可见性与扇出地址</td><td>G5 / G6</td></tr>
+<tr><td>5</td><td>消费边界</td><td>即使收到垃圾也不能越界写，否则异常发生在消费侧、看起来像传输问题</td><td>G7</td></tr>
+<tr><td>6</td><td>combine 与校验</td><td>最后才是完整链路闭环</td><td>G8 / G10 / G11</td></tr>
+</table>
+
+<div class="warn">
+<b>与当前状态的关系：</b>G5（发送源 flush）与 G7（边界防护）的修复已提交 <code>3cd5754</code>，<b>尚未运行验证</b>。G1–G4、G6、G8–G11 的改动在此前提交中已进入运行路径。下一节 <a href="A-changes.html">03</a> 按同一套 G1–G11 编号逐条给出代码、原因和替代方案。
+</div>
+
+<p class="small">下一步：<a href="A-changes.html">03 · 改了哪一行、为什么</a></p>
+</main>
+</div>
+</body>
+</html>

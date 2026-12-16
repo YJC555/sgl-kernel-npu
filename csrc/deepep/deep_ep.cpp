@@ -1,5 +1,6 @@
 #include <memory>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
@@ -41,9 +42,7 @@ constexpr uint32_t MAX_ROUNDS = 256;
 constexpr uint32_t MIN_TOKENS_PER_ROUND = 32;
 constexpr uint32_t MAX_TOKENS_PER_ROUND = 8192;
 constexpr uint32_t MAX_TOTAL_TOKENS = 131072;
-#ifdef __DAV_C310__
 extern "C" HcclResult HcomGetCommHandleByGroup(const char *groupName, HcclComm *comm) __attribute__((weak));
-#endif
 
 #if DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
 CamMoeLayeredProtocol GetLayeredProtocol(op::SocVersion socVersion)
@@ -124,16 +123,25 @@ Buffer::Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t n
         EP_HOST_ASSERT(moe_all_to_all_group_name.size() < HCOMM_NAME_LEN);
     }
 
-#if defined(__DAV_C310__) && DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
-    if (layered_mode && soc_version == op::SocVersion::ASCEND950) {
+#if DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
+    // The layered A5 data plane runs over hcomm channels and needs this AIV
+    // engine context on the communication domain the ops are bound to.
+    // A3 (910_93) has no COMM_ENGINE_AIV backend (HcclEngineCtxGet returns
+    // HCCL_E_PARA), so it skips this context. Its op_host tiling declares
+    // AlltoAll=level1:hierarchy with AIV_ENGINE and the aclnn entry sets the
+    // HCCL server type to MTE; the kernel reads HcclOpResParam::aiRMAInfo via
+    // GetHcclContext and posts RDMA WQEs from AIV. No Hccl<AICPU> object is
+    // used on this path. That is why this block stays A5-only.
+    const bool layeredEngineSoc = soc_version == op::SocVersion::ASCEND950;
+    if (layered_mode && layeredEngineSoc) {
         HcclComm layeredComm = ep_comm;
         char contextGroup[HCOMM_NAME_LEN] = {};
-        if (!moe_all_to_all_group_name.empty()) {
-            EP_HOST_ASSERT_S(HcomGetCommHandleByGroup != nullptr, "normal layered A5",
-                             " HCCL group lookup is unavailable");
+        if (!moe_all_to_all_group_name.empty() && HcomGetCommHandleByGroup != nullptr) {
             HCCL_CHECK(HcomGetCommHandleByGroup(moe_all_to_all_group_name.c_str(), &layeredComm));
             std::memcpy(contextGroup, moe_all_to_all_group_name.data(), moe_all_to_all_group_name.size() + 1U);
         } else {
+            EP_HOST_ASSERT_S(moe_all_to_all_group_name.empty(), "normal layered",
+                             " HCCL group lookup is unavailable, cannot bind the layered engine context");
             HCCL_CHECK(HcclGetCommName(layeredComm, contextGroup));
         }
         layered_context_manager = std::make_unique<LayeredCommContextManager>();
@@ -788,8 +796,19 @@ Buffer::internode_dispatch(const torch::Tensor &x, const std::optional<torch::Te
         auto plan = at::empty({plan_layout.total}, int_options);
         auto expert_total = at::empty({1}, int_options);
         const int64_t epoch = static_cast<int64_t>(++layered_epoch);
-        EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered, layered_context, expert_ids, hcom_ep_name, num_ranks, rank,
-                     num_nvl_ranks, num_experts, slots_per_server, epoch, hidden, max_bs, expert_alignment,
+        // EXEC_NPU_CMD 的 ConvertTypes 只接受左值，且按实参静态类型重建签名。这里用声明
+        // 宽度一致的本地变量传参（尤其 int64 形参用 int64 左值），避免 32 位实参走栈时高位残留。
+        const int32_t notify_rank_size = static_cast<int32_t>(num_ranks);
+        const int32_t notify_rank_id = static_cast<int32_t>(rank);
+        const int32_t notify_ranks_per_server = static_cast<int32_t>(num_nvl_ranks);
+        const int32_t notify_moe_experts = static_cast<int32_t>(num_experts);
+        const int32_t notify_slots_per_server = slots_per_server;
+        const int32_t notify_hidden = static_cast<int32_t>(hidden);
+        const int64_t notify_max_bs = max_bs;
+        const int64_t notify_expert_alignment = static_cast<int64_t>(expert_alignment);
+        EXEC_NPU_CMD(aclnnNotifyDispatchNormalLayered, layered_context, expert_ids, hcom_ep_name,
+                     notify_rank_size, notify_rank_id, notify_ranks_per_server, notify_moe_experts,
+                     notify_slots_per_server, epoch, notify_hidden, notify_max_bs, notify_expert_alignment,
                      recv_tokens_per_expert_i32, plan, expert_total);
         // 总接收token数量
         const int64_t actual_total = expert_total.to(at::kCPU).item<int32_t>();
@@ -799,9 +818,14 @@ Buffer::internode_dispatch(const torch::Tensor &x, const std::optional<torch::Te
         auto recv_x = at::empty({recv_rows, hidden}, x.options());
         auto recv_topk_idx_i32 = at::full({recv_rows, num_topk}, CamMoeLayered::INVALID_SLOT, int_options);
         auto recv_topk_weights = at::zeros({recv_rows, num_topk}, at::dtype(at::kFloat).device(device));
+        const int64_t dispatch_ep_world = static_cast<int64_t>(num_ranks);
+        const int64_t dispatch_ep_rank = static_cast<int64_t>(rank);
+        const int64_t dispatch_moe_experts = num_experts;
+        const int64_t dispatch_ranks_per_server = num_nvl_ranks;
+        const int64_t dispatch_max_bs = max_bs;
         EXEC_NPU_CMD(aclnnCamMoeDispatchNormalLayered, layered_context, new_x, new_topk_weights, expert_ids, plan,
-                     hcom_ep_name, num_ranks, rank, hcom_ep_name, num_experts, num_nvl_ranks, max_bs, recv_x,
-                     recv_topk_idx_i32, recv_topk_weights);
+                     hcom_ep_name, dispatch_ep_world, dispatch_ep_rank, hcom_ep_name, dispatch_moe_experts,
+                     dispatch_ranks_per_server, dispatch_max_bs, recv_x, recv_topk_idx_i32, recv_topk_weights);
         // 每专家接收token数
         auto counts_cpu = recv_tokens_per_expert_i32.to(at::kCPU);
         std::vector<int> compact_counts;
@@ -1013,9 +1037,15 @@ std::tuple<torch::Tensor, std::optional<torch::Tensor>, std::optional<EventHandl
         const int64_t topk = topk_idx.size(1);
         const int64_t invocation_id = static_cast<int64_t>(++layered_combine_epoch);
         const int64_t window_capacity = static_cast<int64_t>(layered_window_bytes);
-        EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name, num_ranks, rank,
-                     hcom_ep_name, plan_header->expertNum, plan_header->bs, round, per_round_tokens, num_nvl_ranks,
-                     topk, plan_header->maxBs, owner_capacity, invocation_id, window_capacity, combined_x);
+        // EXEC_NPU_CMD 的 ConvertTypes 只接受左值，且按实参静态类型重建签名。plan_header 的
+        // bs/maxBs 是 uint32_t，用 int64 左值传入，避免 32 位实参走栈时高 4 字节残留脏值。
+        const int64_t combine_moe_experts = static_cast<int64_t>(plan_header->expertNum);
+        const int64_t combine_real_max_bs = static_cast<int64_t>(plan_header->bs);
+        const int64_t combine_max_bs = static_cast<int64_t>(plan_header->maxBs);
+        EXEC_NPU_CMD(aclnnCamMoeCombineNormalLayered, layered_context, x, send_head, hcom_ep_name,
+                     num_ranks, rank, hcom_ep_name, combine_moe_experts, combine_real_max_bs,
+                     round, per_round_tokens, num_nvl_ranks, topk, combine_max_bs,
+                     owner_capacity, invocation_id, window_capacity, combined_x);
         auto empty_topk_weights = at::empty({0}, at::dtype(at::kFloat).device(x.device()));
         EventHandle empty_event;
         return {combined_x, empty_topk_weights, empty_event};

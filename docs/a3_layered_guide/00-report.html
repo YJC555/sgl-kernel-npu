@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>00 · 汇报版：A3 分层通信进度</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--fg:#e6e9ef;--muted:#98a2b3;--acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.layout{display:flex;min-height:100vh}
+nav{width:240px;flex:0 0 240px;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel)}
+nav h3{font-size:12px;color:var(--muted);letter-spacing:.08em;margin:18px 0 8px;text-transform:uppercase}
+nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--fg);font-size:13px}
+nav a:hover{background:#222836}
+main{flex:1;min-width:0;padding:28px 40px 80px;max-width:1180px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:19px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.sub{color:var(--muted);margin-bottom:22px}
+table{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#1d222c;color:#c9d3e3;font-weight:600}
+code{background:#1b2028;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:14px 0}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+.kpi b{display:block;font-size:24px;line-height:1.2}
+.kpi span{color:var(--muted);font-size:12.5px}
+.note{border-left:3px solid var(--acc);background:#141a26;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c9d3e3}
+.warn{border-left:3px solid var(--warn);background:#1f1b10;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#e8dcc0}
+.ok{border-left:3px solid var(--ok);background:#12201a;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0;color:#c6e8d2}
+.small{font-size:12.5px;color:var(--muted)}
+ol,ul{margin:6px 0 6px 20px;padding:0}
+li{margin:4px 0}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h3>文档</h3>
+  <a href="index.html">索引</a>
+  <a href="00-report.html">00 · 汇报版（本页）</a>
+  <a href="C-reference.html">01 · 对标仓怎么实现</a>
+  <a href="02-baseline-gap.html">02 · 基线缺什么</a>
+  <a href="A-changes.html">03 · 改了哪一行、为什么</a>
+  <a href="B-pipeline.html">04 · 本仓全链路</a>
+  <a href="D-values-next.html">05 · 常量与后续</a>
+</nav>
+<main>
+<h1>00 · A3 分层通信（layered）进度汇报</h1>
+<div class="sub">主题：双机 A3（910_93）DeepEP layered dispatch/combine · 分支 <code>a5_layered</code> · 基线 <code>2020900</code> · 对标 <code>ops-transformer</code></div>
+
+<div class="card">
+<b>一句话结论</b>
+<p style="margin:6px 0 0">A3 分层链路已在本仓完成实现（notify 计划 → dispatch 批量 RDMA → server 内 owner 扇出 → combine 对称归约），双机小配置可运行到正确性校验；最近一次 507035（vector core 异常）的修复已提交 <code>3cd5754</code>，<b>尚待下一次双机运行验证</b>。</p>
+</div>
+
+<div class="big">
+<div class="kpi"><b>76</b><span>相对 fork 点的提交数</span></div>
+<div class="kpi"><b>18</b><span>改动文件（+2840 / −178 行）</span></div>
+<div class="kpi"><b>32</b><span>EP world（2 节点 × 16 卡）</span></div>
+<div class="kpi"><b>64</b><span>本轮 token / maxBs</span></div>
+</div>
+
+<h2>1. 目标与范围</h2>
+<table>
+<tr><th style="width:170px">项</th><th>内容</th></tr>
+<tr><td>目标</td><td>在 A3 双机上跑通 DeepEP 的分层（layered）dispatch/combine：节点内走 HCCS，节点间走 RoCE 承载的 RDMA</td></tr>
+<tr><td>基线</td><td><code>2020900 restruct</code>（2026-10-29，刚 fork 的 <code>a5_layered</code>）</td></tr>
+<tr><td>对标</td><td><code>ops-transformer</code> <code>mc2/moe_distribute_dispatch_v2</code> 与 <code>moe_distribute_combine_v2</code> 的 <code>arch22</code> 分层实现</td></tr>
+<tr><td>范围</td><td>只讲 A3（arch22 / 910_93）；A2/A5/A6 不在本次汇报范围</td></tr>
+</table>
+
+<h2>2. 做了什么（分层链路五段）</h2>
+<table>
+<tr><th style="width:130px">阶段</th><th>本仓实现</th><th>关键文件 / 函数</th></tr>
+<tr><td>计划</td><td>notify 在 14 个阶段内完成路由统计、按 server 规划 payload、跨 server 计数同步、owner 行基址回填</td><td><code>notify_dispatch_normal_layered.cpp</code> · <code>Process()</code></td></tr>
+<tr><td>批量组装</td><td>dispatch 在每个目标 server 的 batch 头写 32B 元数据，再并行写 PacketMeta / TokenRecord / MemberMeta</td><td><code>cam_moe_dispatch_normal_layered.cpp</code> · <code>BuildBatchMeta</code> / <code>BuildRecordsParallel</code></td></tr>
+<tr><td>跨机发送</td><td>同号 proxy：非本卡用 <code>PostRdmaSend</code>（WQE + 门铃，RDMA over RoCE）；本卡用窗口直写</td><td>同文件 <code>WriteBatchRange</code> / <code>SendMetadata</code> / <code>SendChunk</code></td></tr>
+<tr><td>server 内扇出</td><td>接收核把元数据按 owner 扇出到本 server 各 rank；owner 按 <code>localExpertOffset+expertRow</code> 写紧凑输出</td><td><code>FanoutMetadataForOwnerGroup</code> / <code>TryConsumeOwner</code> / <code>ConsumeMetadataPacket</code></td></tr>
+<tr><td>combine</td><td>对称路径：搬 token 到通信窗口 → 专家基址扇出 → 两级 ready 屏障 → partial 收发 → 跨 server 求和</td><td><code>cam_moe_combine_normal_layered.cpp</code> · <code>Process()</code> c1–c7</td></tr>
+</table>
+
+<h2>3. 当前状态</h2>
+<table>
+<tr><th style="width:170px">项</th><th>状态</th><th>说明</th></tr>
+<tr><td>链路连通</td><td>已运行到 dispatch + combine 校验</td><td>双机 32 rank、64 token 小配置</td></tr>
+<tr><td>正确性</td><td>曾通过专家计数校验与 combine diff 校验</td><td>以测试脚本 <code>[correctness] passed</code> 为准</td></tr>
+<tr><td>507035</td><td><b>修复已提交 <code>3cd5754</code>，待运行验证</b></td><td>vector core 非法 GM/UB 访问，在 <code>rtStreamSynchronize</code> 延迟上报</td></tr>
+<tr><td>修复内容</td><td>发送前 <code>cacheWriteThrough</code>；member 段 <code>badmc</code>/上界防护；<code>snap</code> 探针</td><td>定位到“落地页 member 段内容错”，怀疑 AiRMA WQE 从 GM 取源时未看到 AIV 写入</td></tr>
+</table>
+
+<div class="warn">
+<b>表述口径：</b>对外统一说“已提交 <code>3cd5754</code>，待运行验证”，不要说“已修复”。最后一次运行对应的是 <code>3cd5754</code> 之前的构建。
+</div>
+
+<h2>4. 证据链（可复核）</h2>
+<table>
+<tr><th style="width:170px">证据</th><th>内容</th></tr>
+<tr><td>提交与规模</td><td><code>git log --reverse 2020900..a5_layered</code> 共 76 条；<code>git diff --stat</code> 18 个文件 +2840/−178</td></tr>
+<tr><td>分层开关</td><td>环境变量 <code>DEEPEP_LAYERED_RANKS_PER_SERVER=16</code> → C++ <code>layered_mode</code>；<code>DEEPEP_LAYERED_PROTOCAL=roce</code></td></tr>
+<tr><td>主机侧下发</td><td><code>[ln-host] launch notify rank=... epoch=... ctx=...</code></td></tr>
+<tr><td>内核打点</td><td><code>[ln] dx boot / geom / planv / bchk / rmem / snap / aaddr</code>，由 <code>run_a3_layered.sh</code> 汇总到 <code>logs/last-trace.log</code></td></tr>
+<tr><td>根因收敛</td><td><code>planv</code> 计划正确 → <code>bchk</code> 发送端 staging 正确 → <code>aaddr</code> 地址算术正确 → <code>rmem</code> 落地 member 段错 → <code>fchk</code> 消费期间仍在变</td></tr>
+</table>
+
+<h2>5. 风险与阻塞</h2>
+<table>
+<tr><th style="width:170px">风险</th><th>影响</th><th>应对</th></tr>
+<tr><td>507035 未验证</td><td>可能仍偶发，长稳测试不通过</td><td>按 05 页判据跑：无 trap、<code>rmem ms==mx</code>、<code>snap pre==post</code>、无 <code>badmc/badexp/badrow</code></td></tr>
+<tr><td>窗口容量</td><td><code>HCCL_BUFFSIZE</code> 不足会断言</td><td>64 token 用 2048MB；放大 token 时同步调大</td></tr>
+<tr><td>日志截断</td><td>每核 printf 环形缓冲小，早期行会丢</td><td>按块号升序看；关键行在 aiv0 头部时需用完整日志</td></tr>
+<tr><td>两节点版本不一致</td><td>结论不可信</td><td>运行前两节点 <code>git log -1</code> 对齐，确认 .so 时间戳</td></tr>
+</table>
+
+<h2>6. 下一步</h2>
+<ol>
+<li>两节点同步到 <code>3cd5754</code>，<code>./scripts/rebuild_deepep.sh -c</code> 全量重编（确认清 <code>kernel_meta</code>）。</li>
+<li>从节点先起、主节点后起，保持 <code>NUM_TOKENS=64</code>、<code>HCCL_BUFFSIZE=2048</code> 跑一轮。</li>
+<li>按 05 页（验收判据）的 7 条判据验收；重点看 <code>bchk</code> 与 <code>rmem</code> 的 <code>ms/mx</code> 是否相等、<code>snap pre==post</code>。</li>
+<li>通过后放大到 <code>NUM_TOKENS=1024/2048</code> 做长稳；再按对标仓逐函数对照（01 页）补差异。</li>
+<li>整理最终结论与提交记录，更新本套文档的“待验证”标记。</li>
+</ol>
+
+<div class="ok">
+<b>建议的早会表述（30 秒）：</b>“A3 分层链路已经打通并跑过正确性；最后一次双机运行暴露的 vector core 异常，根因收敛到跨机落地页 member 段的缓存可见性，修复已提交但还没跑；今天会按验收清单重跑验证，然后再做放大和长稳。”
+</div>
+
+<h2>7. 文档索引</h2>
+<table>
+<tr><th>文档</th><th>内容</th></tr>
+<tr><td><a href="C-reference.html">01 · 对标仓怎么实现</a></td><td>ops-transformer 的 A3 分层完整路线（先读）：入口、ReorderTokens、跨机发送、IPC 扇出、Ipc2Out、combine 对称</td></tr>
+<tr><td><a href="02-baseline-gap.html">02 · 基线缺什么</a></td><td>fork 点 <code>2020900</code> 已有什么、G1–G11 十一项缺口、修复顺序</td></tr>
+<tr><td><a href="A-changes.html">03 · 改了哪一行、为什么</a></td><td>G1–G11 逐组代码：位置 / 代码 / 做什么 / 为什么这样设置 / 换别的为什么不行；76 提交与 18 文件</td></tr>
+<tr><td><a href="B-pipeline.html">04 · 本仓全链路</a></td><td>从 shell 到 kernel 的 120+ 步，每步输入/动作/产出/失败表现</td></tr>
+<tr><td><a href="D-values-next.html">05 · 常量与后续</a></td><td>布局常量推导、易误解点、验收判据、失败排查顺序</td></tr>
+</table>
+
+<p class="small">生成时间：2026-12-02 · 本地 HEAD <code>3cd5754</code> · 所有行号以本地副本为准。</p>
+</main>
+</div>
+</body>
+</html>
