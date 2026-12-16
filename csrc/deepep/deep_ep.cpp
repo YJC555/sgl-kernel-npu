@@ -1,6 +1,5 @@
 #include <memory>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
@@ -42,7 +41,9 @@ constexpr uint32_t MAX_ROUNDS = 256;
 constexpr uint32_t MIN_TOKENS_PER_ROUND = 32;
 constexpr uint32_t MAX_TOKENS_PER_ROUND = 8192;
 constexpr uint32_t MAX_TOTAL_TOKENS = 131072;
+#ifdef __DAV_C310__
 extern "C" HcclResult HcomGetCommHandleByGroup(const char *groupName, HcclComm *comm) __attribute__((weak));
+#endif
 
 #if DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
 CamMoeLayeredProtocol GetLayeredProtocol(op::SocVersion socVersion)
@@ -123,25 +124,16 @@ Buffer::Buffer(int64_t rank, int64_t num_ranks, int64_t num_nvl_bytes, int64_t n
         EP_HOST_ASSERT(moe_all_to_all_group_name.size() < HCOMM_NAME_LEN);
     }
 
-#if DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
-    // The layered A5 data plane runs over hcomm channels and needs this AIV
-    // engine context on the communication domain the ops are bound to.
-    // A3 (910_93) has no COMM_ENGINE_AIV backend (HcclEngineCtxGet returns
-    // HCCL_E_PARA), so it skips this context. Its op_host tiling declares
-    // AlltoAll=level1:hierarchy with AIV_ENGINE and the aclnn entry sets the
-    // HCCL server type to MTE; the kernel reads HcclOpResParam::aiRMAInfo via
-    // GetHcclContext and posts RDMA WQEs from AIV. No Hccl<AICPU> object is
-    // used on this path. That is why this block stays A5-only.
-    const bool layeredEngineSoc = soc_version == op::SocVersion::ASCEND950;
-    if (layered_mode && layeredEngineSoc) {
+#if defined(__DAV_C310__) && DEEPEP_CANN_VERSION_NUM >= DEEPEP_LAYERED_MIN_CANN_VERSION
+    if (layered_mode && soc_version == op::SocVersion::ASCEND950) {
         HcclComm layeredComm = ep_comm;
         char contextGroup[HCOMM_NAME_LEN] = {};
-        if (!moe_all_to_all_group_name.empty() && HcomGetCommHandleByGroup != nullptr) {
+        if (!moe_all_to_all_group_name.empty()) {
+            EP_HOST_ASSERT_S(HcomGetCommHandleByGroup != nullptr, "normal layered A5",
+                             " HCCL group lookup is unavailable");
             HCCL_CHECK(HcomGetCommHandleByGroup(moe_all_to_all_group_name.c_str(), &layeredComm));
             std::memcpy(contextGroup, moe_all_to_all_group_name.data(), moe_all_to_all_group_name.size() + 1U);
         } else {
-            EP_HOST_ASSERT_S(moe_all_to_all_group_name.empty(), "normal layered",
-                             " HCCL group lookup is unavailable, cannot bind the layered engine context");
             HCCL_CHECK(HcclGetCommName(layeredComm, contextGroup));
         }
         layered_context_manager = std::make_unique<LayeredCommContextManager>();
