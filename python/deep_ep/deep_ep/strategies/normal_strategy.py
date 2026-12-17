@@ -3,6 +3,7 @@ Normal mode EP communication strategies.
 All normal mode strategy implementations are in this file.
 """
 
+import os
 from typing import Callable, List, Optional, Tuple, Union
 
 import torch
@@ -100,6 +101,14 @@ class DefaultNormalCommStrategy(NormalEPCommStrategy):
     ]:
 
         if self.runtime.get_num_rdma_ranks() > 1:
+            if (
+                quant_mode not in (None, "bf16")
+                or isinstance(x, tuple)
+                or os.getenv("DEEP_NORMAL_MODE_USE_INT8_QUANT") == "1"
+            ):
+                raise ValueError(
+                    "normal layered dispatch currently supports BF16/FP16 only"
+                )
             return self._internode_dispatch(
                 x,
                 handle,
@@ -314,6 +323,7 @@ class DefaultNormalCommStrategy(NormalEPCommStrategy):
             async_finish,
             allocate_on_comm_stream,
             use_quant,
+            expert_alignment,
         )
 
         handle = (
