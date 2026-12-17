@@ -6,6 +6,10 @@ endif()
 message(STATUS "ASCEND include path: ${ASCEND_CANN_PACKAGE_PATH}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/moe_distribute_dispatch")
 
 set(_DISPATCH_FFN_INC_OPTS)
+list(APPEND _DISPATCH_FFN_INC_OPTS -I${CMAKE_CURRENT_SOURCE_DIR}/../common/include)
+list(APPEND _DISPATCH_FFN_INC_OPTS
+    -DDEEPEP_CANN_VERSION_NUM=${DEEPEP_CANN_VERSION_NUM}
+    -DDEEPEP_LAYERED_MIN_CANN_VERSION=${DEEPEP_LAYERED_MIN_CANN_VERSION})
 if (EXISTS ${CMAKE_SOURCE_DIR}/third_party/catlass/include)
     list(APPEND _DISPATCH_FFN_INC_OPTS -I${CMAKE_SOURCE_DIR}/third_party/catlass/include)
 else()
@@ -59,7 +63,8 @@ npu_op_package_add(${package_name}
 )
 
 npu_op_kernel_options("" ALL OPTIONS
-    -DASCENDC_DUMP=0
+    # kernel 侧 printf/DumpTensor 由该宏控制, 置 0 会导致打点被编译期裁掉
+    -DASCENDC_DUMP=1
     --cce-auto-sync=off
     ${_DISPATCH_FFN_INC_OPTS}
     ${_FUSED_DEEP_MOE_KERNEL_OPTS})
