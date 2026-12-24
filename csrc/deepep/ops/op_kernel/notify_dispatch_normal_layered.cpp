@@ -43,24 +43,6 @@ static_assert(kExpertPrefixBytes + 2U * kServerPrefixBytes <= kReduceTileBytes);
 static_assert(CACHE_LINE_ISOLATION_BYTES % AscendC::CACHE_LINE_SIZE == 0U,
               "Aggregate owner slices must isolate Ascend C cache lines");
 
-// Stage tracing. The kernel is AIV-only and every stage is separated by a
-// cross-core sync, so one compact marker per stage printed from AIV 0 is
-// enough to name the faulting function: the last marker printed is the stage
-// that faulted, and a marker with no following stage means that stage hung.
-// Compile with -DDEEPEP_LAYERED_DEBUG_LOG=0 to drop the print.
-#ifndef DEEPEP_LAYERED_DEBUG_LOG
-#define DEEPEP_LAYERED_DEBUG_LOG 1
-#endif
-
-
-#if DEEPEP_LAYERED_DEBUG_LOG
-#define LAYERED_LOG(...) printf(__VA_ARGS__)
-#else
-#define LAYERED_LOG(...) \
-    do {                 \
-    } while (0)
-#endif
-
 class NotifyDispatchNormalLayered
 {
 public:
@@ -733,12 +715,10 @@ private:
             // 全部由网卡 RDMA write 写入（PostRdmaSend 构造 WQE + 敲 doorbell）。
             if (proxyRank == info_.epRankId) {
                 CopyWindowBytes(payload, dst, layout_.controlStride);
-#if DEEPEP_LAYERED_DEBUG_LOG
                 // Drain MTE3 here so a bad peer destination traps inside this
                 // iteration instead of being reported at kernel exit as a bare
                 // cross-device MTE error.
                 SyncFunc<HardEvent::MTE3_S>();
-#endif
             } else {
                 if (!comm_.PostRdmaSend(payload, dst, proxyRank, layout_.controlStride, *doorbell_, *head_)) {
                     // aiRMAInfo 未发布（rdmaInfo_==null）时 WQE 无法下发。
@@ -1021,10 +1001,8 @@ private:
             // 本 rank 本地拷贝；跨 rank 由网卡 RDMA write（WQE + doorbell）。
             if (source == info_.epRankId) {
                 CopyWindowBytes(ack, dst, layout_.baseAckStride);
-#if DEEPEP_LAYERED_DEBUG_LOG
                 // Same as stage 6: surface a bad peer address here.
                 SyncFunc<HardEvent::MTE3_S>();
-#endif
             } else {
                 if (!comm_.PostRdmaSend(ack, dst, source, layout_.baseAckStride, *doorbell_, *head_)) {
                     // 见阶段 6：区分 aiRMAInfo 缺失导致的提交失败。
