@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>自研 Profiling 模块 · 完整说明文档</title>
+<style>
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --text:#1f2328; --muted:#6b7280;
+  --line:#e5e7eb; --accent:#2563eb; --accent2:#7c3aed; --ok:#059669;
+  --warn:#d97706; --chip:#eef2ff; --code:#0f172a;
+}
+@media(prefers-color-scheme:dark){
+  :root{ --bg:#0f1218; --surface:#171b23; --text:#e6e8ee; --muted:#8b93a3;
+    --line:#262c38; --accent:#60a5fa; --accent2:#a78bfa; --ok:#34d399;
+    --warn:#fbbf24; --chip:#1e2634; --code:#0b0e14; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:15px/1.75 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:30px;line-height:1.35;margin:8px 0 4px}
+h2.ch{font-size:22px;margin:56px 0 16px;padding-top:20px;border-top:2px solid var(--line)}
+h2 .chno{display:inline-block;background:var(--accent);color:#fff;border-radius:6px;
+  padding:1px 10px;margin-right:10px;font-size:17px}
+h3{font-size:17px;margin:28px 0 10px;color:var(--accent)}
+p{margin:8px 0}
+.muted{color:var(--muted)} .small{font-size:13px}
+.sub{font-size:15px;color:var(--muted);margin:6px 0 0}
+.cover{text-align:center;padding:48px 0 24px}
+.cover .tag{display:inline-block;background:var(--chip);color:var(--accent);
+  border-radius:20px;padding:2px 14px;font-size:13px;margin:0 4px 6px}
+.toc{background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  padding:18px 24px;margin:24px 0}
+.toc ol{margin:6px 0;padding-left:22px}
+.toc .sec{font-size:13px;color:var(--muted)}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;
+  background:var(--surface)}
+th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+th{background:var(--chip);font-weight:600;white-space:nowrap}
+code{font-family:Consolas,Menlo,monospace;font-size:13px;
+  background:var(--code);color:#e2e8f0;border-radius:4px;padding:1px 6px}
+pre{background:var(--code);color:#e2e8f0;border-radius:10px;padding:14px 16px;
+  overflow-x:auto;font-size:13px;line-height:1.6}
+pre code{background:none;padding:0;color:inherit}
+.formula{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--accent);
+  border-radius:8px;padding:12px 16px;margin:12px 0;font-size:14px;overflow-x:auto}
+.okbox{background:rgba(5,150,105,.08);border:1px solid var(--ok);border-radius:10px;
+  padding:12px 16px;margin:16px 0}
+.warnbox{background:rgba(217,119,6,.08);border:1px solid var(--warn);border-radius:10px;
+  padding:12px 16px;margin:16px 0}
+.svgwrap{margin:20px 0;background:var(--surface);border:1px solid var(--line);
+  border-radius:12px;padding:16px}
+.svgwrap .cap{text-align:center;color:var(--muted);font-size:13px;margin-top:8px}
+.svgwrap svg{width:100%;height:auto;display:block}
+ul,ol{margin:6px 0;padding-left:24px} li{margin:3px 0}
+.cite{color:var(--accent);font-size:12px;vertical-align:super}
+footer{margin-top:56px;padding-top:16px;border-top:2px solid var(--line);font-size:13px;color:var(--muted)}
+footer h3{color:var(--text)}
+a{color:var(--accent);text-decoration:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- ============ 封面 ============ -->
+<div class="cover">
+  <div>
+    <span class="tag">自研方案</span><span class="tag">五层架构</span><span class="tag">声明式接口</span>
+  </div>
+  <h1>自研 Profiling 模块 · 完整说明文档</h1>
+  <p class="sub">原理 · 架构 · 接口 · 接入 · 解耦 · 性能 · 对比 · 限制 · 演进</p>
+  <p class="sub small">内嵌 SVG 图解 × 2 · 附术语表 / 常量表 / 文件清单</p>
+</div>
+
+<!-- ============ 目录 ============ -->
+<div class="toc">
+  <b>目录</b>
+  <ol>
+    <li><a href="#ch1">背景与目标</a></li>
+    <li><a href="#ch2">总体架构</a> <span class="sec">· 2.1 三层结构 2.2 端到端数据流</span></li>
+    <li><a href="#ch3">核心原理</a> <span class="sec">· 3.1 打点 3.2 buffer 3.3 时间对齐 3.4 导出</span></li>
+    <li><a href="#ch4">对外接口</a> <span class="sec">· 4.1 声明组 4.2 调用组</span></li>
+    <li><a href="#ch5">接入指南</a> <span class="sec">· 5.1 四步填空 5.2 可复制示例</span></li>
+    <li><a href="#ch6">解耦设计</a> <span class="sec">· 6.1 耦合盘点 6.2 边界 6.3 现状 vs 理想</span></li>
+    <li><a href="#ch7">性能与开销</a> <span class="sec">· 7.1 时间 7.2 存储</span></li>
+    <li><a href="#ch8">与 msprof 对比</a> <span class="sec">· 8.1 精细度 8.2 开销机制 8.3 能力边界</span></li>
+    <li><a href="#ch9">限制与风险</a></li>
+    <li><a href="#ch10">演进路线</a></li>
+    <li><a href="#appx">附录</a> <span class="sec">· 术语表 / 常量表 / 文件清单</span></li>
+  </ol>
+</div>
+
+<!-- 占位符 -->
+<!-- ============ 第 1 章 ============ -->
+<h2 class="ch" id="ch1"><span class="chno">1</span>背景与目标</h2>
+<h3>1.1 为什么要做自研 profiling</h3>
+<p>版本自带的 msprof 是<strong>进程级黑盒采集</strong>：它通过命令行/脚本/插桩 API 对算子做整体采集，只能看到"下发耗时 + 执行耗时 + 基本信息（含 attr）"（<code>--task-time=l0/l1/l2</code>），<strong>算子内部每个阶段在干什么完全不可见</strong>。同时它靠开启硬件计数器、系统采样等通道换覆盖，越精细开销越大，不适合常年常开。</p>
+<h3>1.2 自研方案的目标</h3>
+<ul>
+<li><strong>算子内逐阶段打点</strong>：同一算子里 Gmm1、DispatchSend、Swiglu、Quant、Combine 等阶段各自独立计时，粒度到"阶段 × 组循环 × 逻辑核 × 业务载荷"四维。</li>
+<li><strong>可常开</strong>：打点开销固定为几十纳秒 + 128B/桩，无锁、无每-launch 同步，对算子性能影响 &lt;1%。</li>
+<li><strong>可解耦</strong>：框架只认 opKey，算子的阶段语义通过<strong>声明式接口（schema）</strong>自持，最终形态"只暴露接口供算子调用"。</li>
+</ul>
+<div class="okbox"><b>目标态一句话：</b>算子作者只填一份声明（有哪些阶段、每阶段打几次、带什么载荷），其余（buffer 分配、打点写入、时间对齐、导出）全部由通用框架承载。</div>
+
+<!-- ============ 第 2 章 ============ -->
+<h2 class="ch" id="ch2"><span class="chno">2</span>总体架构</h2>
+<h3>2.1 三层结构</h3>
+<table>
+<tr><th>层</th><th>内容</th><th>依赖关系</th></tr>
+<tr><td><b>算子层</b><br><span class="small muted">算子作者编写</span></td><td>声明（enum / schema / registration / 布局）+ 接线（host 注入、kernel 打点）</td><td>只调用框架接口，不依赖框架内部</td></tr>
+<tr><td><b>框架层</b><br><span class="small muted">通用实现</span></td><td>registration → session（buffer 生命周期）→ runtime（launch 注入）→ exporter（导出）</td><td>只认 opKey，不认识任何算子</td></tr>
+<tr><td><b>协议层</b><br><span class="small muted">双端契约</span></td><td>Header 64B · StageLayout 64B · Record 128B（含 24B 载荷）· 纯函数（pack/前缀和/launch 偏移）</td><td>host/kernel include 同一份头</td></tr>
+</table>
+<div class="svgwrap">
+<svg viewBox="0 0 900 430" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+<defs>
+<style>
+.fn{fill:#1f2328} .fm{fill:#6b7280} .fw{fill:#ffffff}
+.box{fill:#ffffff;stroke:#d0d5dd;stroke-width:1.5;rx:10}
+.secs{fill:#eef2ff;stroke:#c7d2fe;stroke-width:1.5;rx:10}
+.sect{font-size:12px;font-weight:700}
+</style>
+</defs>
+<!-- 算子层 -->
+<rect x="30" y="30" width="840" height="120" class="secs"/>
+<text x="46" y="52" class="sect" fill="#4338ca">算子层（作者编写）</text>
+<rect x="50" y="64" width="260" height="72" class="box"/>
+<text x="66" y="86" class="fn" font-size="13" font-weight="600">声明（一次性）</text>
+<text x="66" y="106" class="fm" font-size="12">enum + schema + registration + 布局</text>
+<text x="66" y="124" class="fm" font-size="12">回答：有哪些阶段 / 每阶段打几次</text>
+<rect x="330" y="64" width="260" height="72" class="box"/>
+<text x="346" y="86" class="fn" font-size="13" font-weight="600">host 调用（每 launch）</text>
+<text x="346" y="106" class="fm" font-size="12">Begin/EndSession · PrepareLaunch/CompleteLaunch</text>
+<text x="346" y="124" class="fm" font-size="12">注入 buffer + launchId</text>
+<rect x="610" y="64" width="250" height="72" class="box"/>
+<text x="626" y="86" class="fn" font-size="13" font-weight="600">kernel 调用（每打点）</text>
+<text x="626" y="106" class="fm" font-size="12">Init · Now() · Record(stage,occ,t0,t1)</text>
+<text x="626" y="124" class="fm" font-size="12">写 128B 记录，无锁</text>
+<!-- 框架层 -->
+<rect x="30" y="190" width="840" height="110" class="secs"/>
+<text x="46" y="212" class="sect" fill="#4338ca">框架层（通用实现，只认 opKey）</text>
+<rect x="50" y="224" width="180" height="60" class="box"/>
+<text x="66" y="248" class="fn" font-size="13" font-weight="600">Registration</text>
+<text x="66" y="268" class="fm" font-size="12">opKey → schema 注册表</text>
+<rect x="250" y="224" width="180" height="60" class="box"/>
+<text x="266" y="248" class="fn" font-size="13" font-weight="600">Session</text>
+<text x="266" y="268" class="fm" font-size="12">buffer 生命周期 · 计数 · 校准</text>
+<rect x="450" y="224" width="180" height="60" class="box"/>
+<text x="466" y="248" class="fn" font-size="13" font-weight="600">Runtime</text>
+<text x="466" y="268" class="fm" font-size="12">PrepareLaunch 注入 · anchor</text>
+<rect x="650" y="224" width="210" height="60" class="box"/>
+<text x="666" y="248" class="fn" font-size="13" font-weight="600">Exporter</text>
+<text x="666" y="268" class="fm" font-size="12">收集 · 时间对齐 · 写 trace</text>
+<!-- 协议层 -->
+<rect x="30" y="340" width="840" height="70" class="secs"/>
+<text x="46" y="362" class="sect" fill="#4338ca">协议层（host/kernel 同一份头）</text>
+<rect x="50" y="372" width="190" height="28" class="box"/>
+<text x="66" y="391" class="fm" font-size="12">Header · 识别身份与版本</text>
+<rect x="260" y="372" width="190" height="28" class="box"/>
+<text x="276" y="391" class="fm" font-size="12">StageLayout · 划分 buffer</text>
+<rect x="470" y="372" width="190" height="28" class="box"/>
+<text x="486" y="391" class="fm" font-size="12">Record · 一条打点（阶段/核/起止）</text>
+<rect x="680" y="372" width="180" height="28" class="box"/>
+<text x="696" y="391" class="fm" font-size="12">载荷 · 业务数值</text>
+<!-- 连线 -->
+<line x1="180" y1="136" x2="180" y2="222" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+<line x1="460" y1="136" x2="460" y2="222" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+<line x1="735" y1="136" x2="735" y2="222" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+<line x1="140" y1="284" x2="140" y2="370" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+<line x1="540" y1="284" x2="540" y2="370" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+<line x1="340" y1="284" x2="340" y2="370" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+<line x1="755" y1="284" x2="755" y2="370" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+</svg>
+<div class="cap">图 1 · 三层架构：算子层只碰声明与调用接口，框架层通用，协议层双端共用</div>
+</div>
+<h3>2.2 端到端数据流</h3>
+<table>
+<tr><th>#</th><th>动作</th><th>实现位置</th></tr>
+<tr><td>1</td><td><code>begin_profile</code> → <code>BeginSession</code>：置 active、算 expectedLaunches</td><td>deep_ep.cpp / profile_runtime.cpp</td></tr>
+<tr><td>2</td><td><code>CaptureSessionBeginAnchor</code>：ACL 时间事件取基准 syscnt，host 侧统一换算</td><td>profile_runtime.cpp</td></tr>
+<tr><td>3</td><td>adapter <code>PrepareLaunch</code>：组容量=numExperts/numRanks → 建 13-stage 布局 → <code>runtime::PrepareLaunch</code> 分配 buffer / launchId</td><td>profile_adapter.cpp</td></tr>
+<tr><td>4</td><td>传参：<code>aclnnFusedDeepMoe</code> input#14 profile_buffer + attr 尾三参</td><td>deep_ep.cpp</td></tr>
+<tr><td>5</td><td>tiling：三字段写入 <code>fusedDeepMoeInfo</code></td><td>fused_deep_moe_tiling.cpp</td></tr>
+<tr><td>6</td><td>kernel：entry 形参 → <code>ProfileWriter.Init</code>（五道校验）→ 各阶段 <code>Now/Record</code> 打点</td><td>entry.h / fused_deep_moe_a5.h</td></tr>
+<tr><td>7</td><td><code>CompleteLaunch</code> 计数；<code>end_profile</code> → <code>EndSession</code> → 导出 trace → 复位</td><td>deep_ep.cpp / profile_exporter.cpp</td></tr>
+</table>
+<!-- ============ 第 3 章 ============ -->
+<h2 class="ch" id="ch3"><span class="chno">3</span>核心原理</h2>
+<h3>3.1 打点原理</h3>
+<p><strong>一条打点 = 一条 128B 记录</strong>，记录：<code>coreType / coreIdx / stageId / occurrenceId / launchId / startCycle / endCycle + 24B 载荷</code>。写入位置由 slot 公式确定：</p>
+<div class="formula">slot = (stageBase + occurrenceId) × 108 + coreLinear<br>
+其中 stageBase = 前缀和（前面所有 stage 容量之和），108 = AIC 36 + AIV 72（逻辑核数）</div>
+<p><strong>推导链</strong>（fused_deep_moe_a5，G = numExperts/numRanks = 8）：</p>
+<div class="formula">总 stage 容量 = 组重复 stage(6) × G(8) + 单次 stage(7) = 55<br>
+每 launch 记录数 = 55 × 108 核 = 5,940 条<br>
+每 launch 字节 = 5,940 × 128B = 760,320B ≈ 742.5 KiB</div>
+<ul>
+<li><strong>无锁</strong>：每核只写自己独立地址（coreLinear 不同 → slot 不同），108 核同时打点零竞争</li>
+<li><strong>轻量</strong>：<code>Now()</code> 读一次系统周期计数器 + <code>Record()</code> 一次 128B 写，单桩固定几十纳秒</li>
+<li><strong>触发式</strong>：只有显式打点的位置才写，不打点零数据</li>
+</ul>
+<h3>3.2 buffer 生命周期</h3>
+<ul>
+<li><b>分配</b>：<code>EnsureOpSession</code> 首次 launch 时分配，单 rank 上限 <code>kMaxBytesPerRank = 256MB</code>，写 Header + StageLayout</li>
+<li><b>多 launch 复用</b>：<code>launchOffset = dataOffset + launchId × recordsPerLaunch × 128B</code>——一次分配、多 launch 连续写</li>
+<li><b>计数</b>：capacity（容量）/ captured（已捕获）/ dropped（丢弃）三分离，launchId 超 expected 即 dropped 并禁用</li>
+<li><b>回收</b>：导出时整块 buffer 拷贝到 host（<code>.to(kCPU)</code>），随后复位供下一轮</li>
+</ul>
+<h3>3.3 时间对齐（三档策略）</h3>
+<div class="formula">基础换算：ts_us = cycle / CYCLE_TO_US(1000)<br>
+单 rank（OffsetOnly）：aligned = ts_us + (beginHostUs − beginDeviceUs)<br>
+多 rank：各 rank 写 launch_anchor.txt → 取中位数 sharedLaunchReferenceUs → 每 launch 加 launchRebaseUs<br>
+无校准：mode = launch_relative_only，launchRebaseUs = −firstRawLaunchTsUs</div>
+<p><strong>关键设计</strong>：device 侧保持原始 syscnt（不在 kernel 里除 1000），host 侧统一换算——避免 anchor 与 kernel 时间戳对齐时出现 1000 倍偏移放大。</p>
+<h3>3.4 导出格式（Chrome Trace JSON）</h3>
+<ul>
+<li>产物：<code>{trace_dir}/rank{rank}/trace_view.json</code> + <code>launch_anchor.txt</code>（多 rank 对齐）</li>
+<li>每 launch 一个 <code>X</code> 事件（tid = 1000000 + sourceIdx×100000 + launchId）；每 stage 记录一个 <code>X</code> 事件（tid = coreLinear）</li>
+<li>args 含：rank / op_name / stage_name / occurrence_id / launch_id / start_cycle / end_cycle + schema 的载荷 JSON</li>
+<li>尾部 <code>deepep_time_alignment</code> 块记录对齐信息</li>
+</ul>
+<!-- ============ 第 4 章 ============ -->
+<h2 class="ch" id="ch4"><span class="chno">4</span>对外接口</h2>
+<h3>4.1 声明组（一次性，算子作者填写）</h3>
+<table>
+<tr><th>接口</th><th>参数 / 作用</th><th>必填</th></tr>
+<tr><td><code>enum class ProfileStage</code></td><td>列出可打点阶段（从 0 编号，建议末尾 Count=总数）</td><td>✅</td></tr>
+<tr><td><code>GetProfileSchema()</code></td><td>返回结构体：opName / stageCount / topology / 3 个函数指针（名称、显示、载荷 JSON）</td><td>✅</td></tr>
+<tr><td><code>GetProfileRegistration()</code></td><td>opKey（全局唯一）+ schemaProvider + launchEventName</td><td>✅</td></tr>
+<tr><td><code>BuildStageLayout() · GetGroupCountCapacity()</code></td><td>每阶段填容量（单次=1、组=G）；组容量=业务公式（numExperts/numRanks）</td><td>✅</td></tr>
+<tr><td><code>GetStageName() / GetPrivateDataJson()</code></td><td>阶段→字符串；载荷→JSON。不实现走框架默认</td><td>可选</td></tr>
+</table>
+<h3>4.2 调用组（每次 launch）</h3>
+<table>
+<tr><th>位置</th><th>接口</th><th>作用</th></tr>
+<tr><td rowspan="4">host</td><td><code>BeginSession / EndSession</code></td><td>会话开关：Begin 置 active、End 触发导出与复位</td></tr>
+<tr><td><code>PrepareLaunch → LaunchContext</code></td><td>注入：分配 buffer、记 anchor、发 launchId → 返回 buffer/launchId/enabled/bytes</td></tr>
+<tr><td><code>CompleteLaunch(ctx, rank)</code></td><td>launch 提交后收尾（计数）</td></tr>
+<tr><td><code>CaptureSessionBeginAnchor / EndAnchor</code></td><td>时间校准（可选，跨卡对齐用）</td></tr>
+<tr><td rowspan="3">kernel</td><td><code>writer.Init(buffer, enable, launchId, coreType, stageCount, bytes)</code></td><td>五道校验（magic/version/cycleToUs/flag + launchId/布局/容量/核数/越界），失败仅 AIC0 记 dropped</td></tr>
+<tr><td><code>writer.Now()</code></td><td>读系统周期计数器（几十 ns）</td></tr>
+<tr><td><code>writer.Record(stageId, occ, t0, t1[, payload])</code></td><td>算 slot、写 128B 记录（4 个重载）</td></tr>
+</table>
+<div class="svgwrap">
+<svg viewBox="0 0 900 360" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+<defs>
+<style>
+.fn{fill:#1f2328}.fm{fill:#6b7280}
+.box{fill:#ffffff;stroke:#d0d5dd;stroke-width:1.5;rx:10}
+.head{font-size:14px;font-weight:700}
+.item{font-size:12px}
+.opt{fill:#fffbeb;stroke:#fcd34d;stroke-width:1.5;rx:8}
+</style>
+</defs>
+<text x="60" y="30" class="head" fill="#059669">声明（一次性）</text>
+<text x="660" y="30" class="head" fill="#2563eb">调用（每 launch）</text>
+<text x="440" y="30" class="fm" font-size="11">框架侧：Registration → Session → Runtime → Exporter</text>
+<rect x="40" y="44" width="400" height="34" class="box"/><circle cx="58" cy="61" r="5" fill="#059669"/><text x="72" y="66" class="item" font-weight="600">enum ProfileStage</text><text x="72" y="78" class="fm" font-size="10">列出可打点阶段</text>
+<rect x="40" y="86" width="400" height="34" class="box"/><circle cx="58" cy="103" r="5" fill="#059669"/><text x="72" y="108" class="item" font-weight="600">GetProfileSchema()</text><text x="72" y="120" class="fm" font-size="10">算子名 + 阶段数 + 显示函数</text>
+<rect x="40" y="128" width="400" height="34" class="box"/><circle cx="58" cy="145" r="5" fill="#059669"/><text x="72" y="150" class="item" font-weight="600">GetProfileRegistration()</text><text x="72" y="162" class="fm" font-size="10">opKey 注册</text>
+<rect x="40" y="170" width="400" height="34" class="box"/><circle cx="58" cy="187" r="5" fill="#059669"/><text x="72" y="192" class="item" font-weight="600">BuildStageLayout / GetGroupCountCapacity</text><text x="72" y="204" class="fm" font-size="10">每阶段容量 / 组容量公式</text>
+<rect x="40" y="212" width="400" height="34" class="opt"/><circle cx="58" cy="229" r="5" fill="#d97706"/><text x="72" y="234" class="item" font-weight="600">GetStageName / GetPrivateDataJson</text><text x="72" y="246" class="fm" font-size="10">可选：显示名 / 载荷转 JSON（有默认）</text>
+<rect x="460" y="44" width="400" height="52" class="box"/><text x="476" y="64" class="item" font-weight="600" fill="#2563eb">HOST · Begin/EndSession · PrepareLaunch/CompleteLaunch</text><text x="476" y="84" class="fm" font-size="10">会话开关 + 注入 buffer/launchId + 收尾</text>
+<rect x="460" y="104" width="400" height="52" class="box"/><text x="476" y="124" class="item" font-weight="600" fill="#2563eb">KERNEL · Init · Now() · Record(stage,occ,t0,t1)</text><text x="476" y="144" class="fm" font-size="10">校验 + 取周期 + 写 128B 记录（可带 24B 载荷）</text>
+<rect x="460" y="164" width="400" height="52" class="box"/><text x="476" y="184" class="item" font-weight="600" fill="#2563eb">框架侧 · Registration → Session → Runtime → Exporter</text><text x="476" y="204" class="fm" font-size="10">注册表 → buffer 生命周期 → 注入 → 导出 trace</text>
+<line x1="240" y1="246" x2="240" y2="290" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+<line x1="660" y1="216" x2="660" y2="290" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4,3"/>
+<rect x="40" y="290" width="820" height="44" class="box"/>
+<text x="60" y="310" class="item" font-weight="600">内部不暴露</text>
+<text x="60" y="326" class="fm" font-size="10">协议 pack/unpack · 偏移计算 · session/exporter 细节 · 时间对齐算法 —— 全部由框架自动完成</text>
+</svg>
+<div class="cap">图 2 · 对外接口总览：左"声明"（一次性填表）、右"调用"（每次 launch）、底部"内部不暴露"</div>
+</div>
+<!-- ============ 第 5 章 ============ -->
+<h2 class="ch" id="ch5"><span class="chno">5</span>接入指南</h2>
+<h3>5.1 四步填空（最快路径：复制 fused_deep_moe_a5 adapter 目录改名字）</h3>
+<table>
+<tr><th>步</th><th>在哪填</th><th>填什么</th><th>照抄参照</th></tr>
+<tr><td>① 声明 stage</td><td>新文件 <code>xxx_profile_stage.h</code></td><td>你的业务阶段枚举（数量、名字由算子决定）</td><td>fused_deep_moe_a5_profile_stage.h</td></tr>
+<tr><td>② 填 schema</td><td><code>xxx_profile_traits.cpp</code> 的 <code>GetProfileSchema()</code></td><td>opName、stageCount、3 个函数指针</td><td>traits.cpp L14-26</td></tr>
+<tr><td>③ 填布局 + 注册</td><td>同文件 <code>BuildStageLayout()</code> + <code>GetProfileRegistration()</code></td><td>每阶段容量（1 或 G）、opKey（唯一）</td><td>traits.cpp L126-171 / L28-36</td></tr>
+<tr><td>④ kernel + host 接线</td><td>kernel：Init 里 <code>ProfileWriter.Init(...)</code> 一行、业务里 <code>Now()/Record()</code>；host：<code>PrepareLaunch</code> → 传参 → <code>CompleteLaunch</code>；调用方 <code>Begin/EndSession</code></td><td>照抄 adapter.cpp L14-33</td><td>profile_adapter.cpp</td></tr>
+</table>
+<div class="okbox"><b>必填点只有 4 个：</b>① 1 个枚举（你的阶段）② 1 个 schema 结构体（算子名/阶段数/显示函数）③ 1 个布局函数（容量）④ 1 个注册项（opKey）。kernel 2 行 + host 3 行属于"调用框架"，照抄即可，不需要懂内部。</div>
+<h3>5.2 声明式打点示例（业务代码里）</h3>
+<pre><code>// schema 声明（一次性）
+DECLARE_PROFILE_SCHEMA(hello_world)
+    STAGE(0, CopyIn,  "copy_in",  once, EmptyPayload)
+    STAGE(1, Compute, "compute",  once, EmptyPayload)
+    STAGE(2, CopyOut, "copy_out", once, EmptyPayload)
+END_PROFILE_SCHEMA
+
+// 业务代码里插桩（每桩一行）
+PROFILE_SCOPE(profile, Compute, groupId);   // 进入：Now()
+/* 业务代码 */
+PROFILE_END(profile);                        // 结束：Now() + Record()
+
+// 带载荷
+PROFILE_SCOPE_PAYLOAD(profile, DispatchSend, groupId,
+                      DispatchSendPayload{.validTokenCount = n, .perTokenCommBytes = b});</code></pre>
+<p class="small muted">RAII 语义：<code>PROFILE_END</code> 精确收尾；若提前 return，析构函数兜底补打点，"作用域结束必打点"。</p>
+
+<!-- ============ 第 6 章 ============ -->
+<h2 class="ch" id="ch6"><span class="chno">6</span>解耦设计</h2>
+<h3>6.1 六处耦合盘点（现状）</h3>
+<table>
+<tr><th>#</th><th>耦合点</th><th>程度</th><th>位置</th></tr>
+<tr><td>①</td><td>L4 传参混 EXEC_NPU_CMD（4 个 profile 参数混进业务参数中部）</td><td>高</td><td>deep_ep.cpp</td></tr>
+<tr><td>②</td><td>op_host input/attr 污染（profile_buffer input + 3 attr）</td><td>中</td><td>fused_deep_moe.cpp</td></tr>
+<tr><td>③</td><td>tiling 结构混塞（3 个 profile 字段写入 fusedDeepMoeInfo）</td><td>中</td><td>fused_deep_moe_tiling.cpp</td></tr>
+<tr><td>④</td><td>kernel 形参 + 手动 Init（GM_ADDR profile_buffer + 手动 ProfileWriter.Init）</td><td>高</td><td>entry.h / fused_deep_moe_a5.h</td></tr>
+<tr><td>⑤</td><td>traits 写死 A5 语义（13 stage 布局 + 组容量公式）</td><td>中</td><td>traits.cpp</td></tr>
+<tr><td>⑥</td><td>kernel/host 双份副本（payload.h / stage.h 各两份）</td><td>高</td><td>adapters/ 两个目录</td></tr>
+</table>
+<h3>6.2 解耦边界（哪些可解耦，哪些必须耦合）</h3>
+<table>
+<tr><th>类别</th><th>内容</th><th>说明</th></tr>
+<tr><td rowspan="4"><b>✅ 可完全解耦</b></td><td>L0 协议布局 / 前缀和</td><td>纯字节布局数学，独立单测</td></tr>
+<tr><td>L1 打点库（Init/Now/Record）</td><td>库不感知算子</td></tr>
+<tr><td>L2 session/exporter/时间对齐/trace 格式</td><td>与算子无关</td></tr>
+<tr><td>传参方式 / tiling 字段 / 双份副本</td><td>工程收敛，功能逐字节等价</td></tr>
+<tr><td rowspan="4"><b>❗ 必须耦合（最小面）</b></td><td>Record() 插桩点</td><td>必须在算子业务代码里，否则无数据</td></tr>
+<tr><td>schema 声明</td><td>阶段语义只有算子知道</td></tr>
+<tr><td>buffer + launchId 通路</td><td>kernel 必须拿到 buffer 地址和编号</td></tr>
+<tr><td>begin/end 会话触发</td><td>必须在业务逻辑的正确时机调用</td></tr>
+</table>
+<div class="warnbox"><b>物理约束：</b>AC 算子签名由 AC 框架定义，<code>input("profile_buffer")</code> 只能独立成组不能消失；kernel 拿 buffer 不走形参则有地址冲突风险。</div>
+<h3>6.3 现状 vs 理想态（差距只剩 1 点）</h3>
+<ul>
+<li><b>理想态</b>：算子 = 填 1 个声明文件 + 调 2 组通用接口（Begin/EndSession、PrepareLaunch/CompleteLaunch），不写 adapter，参数独立进出</li>
+<li><b>现状</b>：算子 = 填声明 + 写算子专属 adapter（组容量公式/布局）+ 调 4 个 host 接口 + 参数仍混传</li>
+<li><b>核心差距</b>：<code>adapter::PrepareLaunch</code> 算子专属层——把组容量公式吸进 schema 声明后，host 只剩通用接口，即达理想态</li>
+</ul>
+<!-- ============ 第 7 章 ============ -->
+<h2 class="ch" id="ch7"><span class="chno">7</span>性能与开销</h2>
+<h3>7.1 时间开销（为什么可常开）</h3>
+<table>
+<tr><th>开销来源</th><th>大小</th><th>是否影响算子</th></tr>
+<tr><td>kernel 打点（Now + Record 写 128B）</td><td>几十 ns/桩</td><td>无锁（slot 按核独立地址）、无竞争、无同步</td></tr>
+<tr><td>host 记账（PrepareLaunch/CompleteLaunch）</td><td>纯计数/取数</td><td>无同步点，不打穿异步流水线</td></tr>
+<tr><td>anchor 同步（aclrtSynchronizeEvent）</td><td>仅 Begin/End 各一次</td><td>会话级一次性开销，不在每 launch 路径</td></tr>
+<tr><td>enabled 短路（不采集时）</td><td>一个判断</td><td>近乎零，可常年开着不关</td></tr>
+</table>
+<div class="formula">单 launch 打点耗时 ≈ 208 桩 × ~50ns ≈ 10µs<br>
+算子单次执行 ≈ 毫秒级（1000µs+）→ 占比 ≈ 1%</div>
+<h3>7.2 存储开销</h3>
+<div class="formula">每 launch 字节 = 108 核 × 总 stage 容量 × 128B<br>
+fused_deep_moe（G=8）：55 × 108 × 128B ≈ 742.5KiB/launch<br>
+10,000 次 launch ≈ 7.25GB（落盘 JSON 再乘 2~3）</div>
+<ul>
+<li><b>杠杆</b>：G（组容量）线性放大；只打阶段级（无组重复、无载荷）可到 ~40KB/launch</li>
+<li><b>控点</b>：会话窗口（满即 dropped、导出后复位）、不带载荷、降低 G</li>
+<li><b>结论</b>：时间打点可全算子常开，性能影响 &lt;1%；存储是唯一约束（装满丢数据，不是性能问题）</li>
+</ul>
+
+<!-- ============ 第 8 章 ============ -->
+<h2 class="ch" id="ch8"><span class="chno">8</span>与 msprof 对比</h2>
+<h3>8.1 精细度</h3>
+<table>
+<tr><th>维度</th><th>msprof（--task-time）</th><th>自研 profiling</th></tr>
+<tr><td>算子级（下发/执行耗时）</td><td>✅ l0/l1/l2</td><td>✅</td></tr>
+<tr><td>算子内阶段级</td><td>❌ 不可见</td><td>✅ 13 stage 独立计时</td></tr>
+<tr><td>组/迭代级（occ）</td><td>❌</td><td>✅ 每次循环独立记录</td></tr>
+<tr><td>核级</td><td>部分（AIC 指标）</td><td>✅ 108 逻辑核独立打点</td></tr>
+<tr><td>业务载荷</td><td>❌</td><td>✅ 每条 24B（token 数、字节数）</td></tr>
+</table>
+<h3>8.2 开销机制（为什么 msprof 精细就大）</h3>
+<ul>
+<li><b>msprof = 黑盒通用采集</b>：精细 = 开更多采集通道（硬件计数器、系统采样、每算子全量 attr）→ 通道越多数据越大、运行时开销越大；且数据持续产生（不打点也在攒）</li>
+<li><b>自研 = 白盒定制记录</b>：精细 = 加桩，每桩恒定轻（几十 ns + 128B）；触发式（不打点零数据）</li>
+<li><b>msprof l2</b> 还要采集每个算子的完整 attr 信息（shape/类型/format），并产 task_time / op_summary / op_statistic 多文件</li>
+</ul>
+<h3>8.3 能力边界（不是谁替代谁）</h3>
+<div class="okbox">msprof 能给硬件指标（PipeUtilization 等，自研给不了）；自研能给算子内部逐阶段/逐核/带载荷（msprof 给不了）。各取所需。</div>
+<p class="small muted">注意：外部 msprof 采集（--task-time=on、--aic-metrics）与 A3 平台 MC2/AIV 展开分层算子存在兼容问题（HcclAllocComResourceByTiling 返回 ret=2），此类场景应使用进程内 torch_npu.profiler。</p>
+<!-- ============ 第 9 章 ============ -->
+<h2 class="ch" id="ch9"><span class="chno">9</span>限制与风险</h2>
+<ul>
+<li><b>给不了硬件指标</b>：自研只记软件时间戳与载荷，不含 PipeUtilization 等硬件计数器数据——需要硬件指标时仍要用 msprof</li>
+<li><b>容量 / dropped</b>：组容量 ≤ 256、buffer 256MB/rank，超量静默丢（dropped 记账）；要完整数据需控制窗口大小</li>
+<li><b>极端小算子</b>：算子本身只有几十 µs 时，打点 10µs 占比明显——此类算子只打 1 个 stage 边界</li>
+<li><b>观测者效应</b>：打点本身几十 ns，插得比被测阶段还密时测量失真——打在阶段边界而非每条指令</li>
+<li><b>外部 msprof 兼容</b>：外部 msprof 与 A3 分层算子不兼容会触发 HcclAllocComResourceByTiling ret=2，且崩溃后需重启节点恢复——此类场景用进程内 torch_npu.profiler</li>
+<li><b>载荷 24B 限制</b>：业务数值要压缩进 3 个 u64，超限需自行编码</li>
+<li><b>AC 签名约束</b>：profile input/attr 只能独立成组不能消失，kernel 拿 buffer 不走形参有地址冲突风险</li>
+</ul>
+
+<!-- ============ 第 10 章 ============ -->
+<h2 class="ch" id="ch10"><span class="chno">10</span>演进路线</h2>
+<table>
+<tr><th>阶段</th><th>内容</th><th>达成目标</th></tr>
+<tr><td>① 传参独立成组</td><td>4 个 profile 参数从 EXEC_NPU_CMD 业务参数中移出</td><td>解耦 ①</td></tr>
+<tr><td>② tiling 字段收拢</td><td>profile 三字段收进独立字段块</td><td>解耦 ③</td></tr>
+<tr><td>③ adapter 统一化</td><td>组容量公式吸进 schema 声明，host 只剩通用 PrepareLaunch(enable)</td><td>解耦 ④/⑤，达理想态</td></tr>
+<tr><td>④ 副本合并</td><td>kernel/host 双份 payload.h/stage.h 合并单份（SHA256 验证）</td><td>解耦 ⑥</td></tr>
+<tr><td>⑤ 注册表增强</td><td>按 opKey 自动发现、per-launch 查询、跨算子统一导出</td><td>多算子生态</td></tr>
+</table>
+<div class="okbox"><b>终点形态</b>：任何算子接入 = 写 schema + 插桩点 + 会话触发三处，框架零改动；"只暴露接口供算子调用"。</div>
+<!-- ============ 附录 ============ -->
+<h2 class="ch" id="appx"><span class="chno">附</span>附录</h2>
+<h3>A. 术语表</h3>
+<table>
+<tr><th>术语</th><th>含义</th></tr>
+<tr><td>stage</td><td>可打点阶段（如 Gmm1、DispatchSend、Compute）</td></tr>
+<tr><td>occurrenceId（occ）</td><td>组内第几次出现（组循环计数）</td></tr>
+<tr><td>coreLinear</td><td>逻辑核号（AIC 0-35，AIV 36-107）</td></tr>
+<tr><td>schema</td><td>算子声明：阶段数、容量、显示函数、载荷格式</td></tr>
+<tr><td>opKey</td><td>算子全局唯一注册键，框架按它管理会话</td></tr>
+<tr><td>anchor</td><td>会话基准时刻（host 侧绝对时间）</td></tr>
+<tr><td>dropped</td><td>因容量/越界丢弃的打点，单独记账</td></tr>
+<tr><td>LaunchContext</td><td>PrepareLaunch 返回的注入上下文（buffer/launchId/enabled/bytes）</td></tr>
+<tr><td>recordsPerLaunch</td><td>每次 launch 可写记录数 = 逻辑核 × 总 stage 容量</td></tr>
+</table>
+<h3>B. 常量表</h3>
+<table>
+<tr><th>常量</th><th>值</th><th>含义</th></tr>
+<tr><td>PROFILE_MAGIC</td><td>FDMP5A01</td><td>协议身份</td></tr>
+<tr><td>PROFILE_VERSION</td><td>5</td><td>协议版本（载荷带版本标记）</td></tr>
+<tr><td>PROFILE_CYCLE_TO_US</td><td>1000</td><td>周期→微秒换算系数</td></tr>
+<tr><td>AIC / AIV / 逻辑核</td><td>36 / 72 / 108</td><td>核数</td></tr>
+<tr><td>stage 容量 / 组容量上限</td><td>16 / 256</td><td>协议容量</td></tr>
+<tr><td>Header / StageLayout / Record</td><td>64 / 64 / 128 B</td><td>结构大小（static_assert 锁死）</td></tr>
+<tr><td>载荷区</td><td>24B（3 × u64）</td><td>业务数值</td></tr>
+<tr><td>kMaxBytesPerRank</td><td>256 MB</td><td>单 rank buffer 上限</td></tr>
+</table>
+<h3>C. 文件清单（readme 分支）</h3>
+<table>
+<tr><th>层</th><th>文件</th><th>职责</th></tr>
+<tr><td rowspan="2">协议</td><td>ops/profiling/common/profile_protocol_common_core.h</td><td>结构 + pack/unpack + 偏移纯函数</td></tr>
+<tr><td>profiling/common/profile_protocol_common.h</td><td>双端 inline 包装（DEEPEP_PROFILE_INLINE）</td></tr>
+<tr><td rowspan="4">框架</td><td>profiling/core/profile_schema.hpp</td><td>ProfileSchema / ProfileOpRegistration</td></tr>
+<tr><td>profiling/core/profile_session.hpp/.cpp</td><td>会话、buffer、计数、校准</td></tr>
+<tr><td>profiling/core/profile_runtime.hpp/.cpp</td><td>launch 注入、anchor</td></tr>
+<tr><td>profiling/core/profile_exporter.hpp/.cpp</td><td>收集、对齐、导出</td></tr>
+<tr><td rowspan="2">算子</td><td>profiling/adapters/fused_deep_moe_a5/</td><td>stage/payload/traits/adapter（13 stage）</td></tr>
+<tr><td>ops/op_kernel/profiling/kernel/profile_writer_kernel.h</td><td>kernel 打点库（Init/Now/Record）</td></tr>
+<tr><td>接线</td><td>deep_ep.cpp / fused_deep_moe.cpp / fused_deep_moe_tiling.cpp / entry.h / fused_deep_moe_a5.h</td><td>会话触发、传参、tiling、形参、打点</td></tr>
+</table>
+
+<footer>
+<h3>参考资料（Sources）</h3>
+<div id="sources">
+<ol class="small">
+<li>readme 分支源码：csrc/deepep/profiling/（common / core / adapters/fused_deep_moe_a5）与 ops/op_kernel/profiling/kernel/profile_writer_kernel.h</li>
+<li>readme 分支源码：csrc/deepep/deep_ep.cpp、ops/op_host/fused_deep_moe_a5/*、ops/op_kernel/fused_deep_moe_a5/entry.h</li>
+<li><a href="https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/920beta2/devaids/Profiling/docs/zh/profiling/msprof_cmd/ai_runtime_profile_data.md">昇腾社区 · 采集AI任务运行性能数据（msprof 采集命令，--task-time 参数说明）</a></li>
+<li><a href="https://www.hiascend.com/doc_center/source/zh/canncommercial/70RC1/devtools/auxiliarydevtool/atlasprofiling_16_0043.html">昇腾社区 · 导出性能数据（msprof.py export timeline/summary）</a></li>
+<li><a href="https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/850/devaids/Profiling/CANN%E7%A4%BE%E5%8C%BA%E7%89%88%208.5.0%20%E6%80%A7%E8%83%BD%E8%B0%83%E4%BC%98%E5%B7%A5%E5%85%B7%E7%94%A8%E6%88%B7%E6%8C%87%E5%8D%97%2001.pdf">CANN 8.5.0 性能调优工具用户指南（msServiceProfiler 接口）</a></li>
+</ol>
+</div>
+</footer>
+
+</div>
+</body>
+</html>
