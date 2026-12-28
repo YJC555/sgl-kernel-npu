@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DeepEP Profiling 对外接口架构图</title>
+<title>DeepEP Profiling 理想解耦态 · 对外接口</title>
 <style>
 :root {
   --bg: #f5f7fb;
@@ -68,12 +68,12 @@ body {
 <body>
 <div class="page">
   <div class="head">
-    <h1>DeepEP Profiling 对外接口架构图</h1>
-    <p>算子接入面一览：声明（一次性）5 项 · 调用（每次 launch）7 个函数 · 框架侧不认识任何算子</p>
+    <h1>DeepEP Profiling 理想解耦态 · 对外接口</h1>
+    <p>目标设计：算子只填声明（一次性）+ 调通用接口（每次 launch）· 不写 adapter · 参数独立进出</p>
   </div>
 
   <div class="fig">
-  <svg viewBox="0 0 1000 640" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepEP Profiling 对外接口架构图">
+  <svg viewBox="0 0 1000 640" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepEP Profiling 理想解耦态对外接口">
   <defs>
     <filter id="shadow" x="-10%" y="-10%" width="130%" height="130%">
       <feDropShadow dx="0" dy="2" stdDeviation="5" flood-color="#0b1220" flood-opacity="0.07"/>
@@ -100,8 +100,8 @@ body {
   </style>
 
   <!-- 标题 -->
-  <text x="40" y="30" class="t">DeepEP Profiling 对外接口架构图</text>
-  <text x="40" y="50" class="sub">算子接入面 = 声明（一次性，填表）+ 调用（每次 launch，7 个函数）· 其余全部收在框架内部</text>
+  <text x="40" y="30" class="t">DeepEP Profiling 理想解耦态 · 对外接口</text>
+  <text x="40" y="50" class="sub">目标态：声明（一次性）+ 通用调用（每次 launch）· 不写 adapter · 参数独立进出</text>
 
   <!-- ==================== 声明卡 ==================== -->
   <rect x="40" y="72" width="440" height="360" rx="14" class="card"/>
@@ -171,6 +171,7 @@ body {
   </div>
 
   <div class="note">
+    <b>定位：本图为理想解耦态设计</b> —— 算子只填声明 + 调通用接口，不写算子专属 adapter，参数独立进出；与当前实现（<code>profiling_architecture_current.html</code>）的差异：当前实现 host 多一层 <code>adapter::PrepareLaunch(numExperts, numRanks, enable)</code>、参数仍混传，本图是收敛后的目标形态。<br>
     <b>必填 4 项：</b><code>enum</code>、<code>GetProfileSchema()</code>、<code>GetProfileRegistration()</code>、<code>BuildStageLayout()</code>；<b>可选 2 项：</b><code>GetStageName()</code> / <code>GetPrivateDataJson()</code>（有默认）。<br>
     <b>调用 7 个函数：</b>host 侧 <code>BeginSession / EndSession / PrepareLaunch / CompleteLaunch</code>；kernel 侧 <code>Init / Now / Record</code>。<br>
     <b>流程：</b>先声明（框架知道有哪些阶段）→ 每次 launch 走 host 调用注入 buffer + launchId → kernel 打点写记录 → 框架导出 trace。

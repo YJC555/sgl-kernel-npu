@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DeepEP Profiling 当前实现 · 接口与调用链</title>
+<title>DeepEP Profiling 当前实现 · 对外接口</title>
 <style>
 :root {
   --bg: #f5f7fb;
@@ -68,12 +68,12 @@ body {
 <body>
 <div class="page">
   <div class="head">
-    <h1>DeepEP Profiling 当前实现 · 接口与调用链</h1>
-    <p>readme 分支实际代码：声明（一次性）4 项 · 调用（每次 launch）host 4 + kernel 3 · 六步调用链</p>
+    <h1>DeepEP Profiling 当前实现 · 对外接口</h1>
+    <p>readme 分支实际代码：声明（一次性）4 项 · 调用（每次 launch）host 4 + kernel 3 · 六步调用链（含算子专属 adapter）</p>
   </div>
 
   <div class="fig">
-  <svg viewBox="0 0 1000 660" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepEP Profiling 当前实现接口与调用链">
+  <svg viewBox="0 0 1000 660" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepEP Profiling 当前实现对外接口">
   <defs>
     <filter id="shadow" x="-10%" y="-10%" width="130%" height="130%">
       <feDropShadow dx="0" dy="2" stdDeviation="5" flood-color="#0b1220" flood-opacity="0.07"/>
@@ -99,7 +99,7 @@ body {
   </style>
 
   <!-- 标题 -->
-  <text x="40" y="30" class="t">DeepEP Profiling 当前实现 · 接口与调用链</text>
+  <text x="40" y="30" class="t">DeepEP Profiling 当前实现 · 对外接口</text>
   <text x="40" y="50" class="sub">readme 分支实况 · 声明 4 项（一次性）+ 调用 7 个函数（每次 launch）+ 六步调用链 → 导出 trace</text>
 
   <!-- ==================== 声明（全宽） ==================== -->
@@ -201,6 +201,7 @@ body {
   </div>
 
   <div class="note">
+    <b>定位：本图为当前实现实况</b> —— readme 分支实际暴露的接口；与理想解耦态（<code>profiling_architecture.html</code>）的差异：host 侧多一层算子专属 <code>adapter::PrepareLaunch(numExperts, numRanks, enable)</code>（组容量/布局由算子传入）、参数仍混在 aclnn 签名与 tiling 中，这两处是待收尾点。<br>
     <b>当前实现要点：</b>host 侧由 <code>Buffer</code>（deep_ep.cpp）封装会话，adapter 算组容量与布局，runtime 负责分配 buffer / 发 launchId / 计捕获数；kernel 侧 <code>ProfileWriter</code> 每核一份，Init 校验后按 <code>(stageBase+occ)×108+核号</code> 写 128B 记录；device 侧保持原始周期数，host 统一换算（避免 1000 倍对齐偏移）。<br>
     <b>时间对齐：</b>单 rank 用 <code>offset-only</code>（beginHostUs − beginDeviceUs）；多 rank 轮询收齐各 rank <code>launch_anchor.txt</code>，取中位数作为共享基准再 rebase。<br>
     <b>解耦边界：</b>算子只填声明（1 个文件）+ 调 7 个函数；数据流（插桩点 / buffer 通路 / 会话触发）是必要耦合，其余实现全在框架与协议内部。
