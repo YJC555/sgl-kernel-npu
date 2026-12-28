@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeepEP Profiling 对外接口架构图</title>
+<style>
+:root {
+  --bg: #f5f7fb;
+  --card: #ffffff;
+  --border: #e2e8f2;
+  --text: #1a2332;
+  --muted: #6b7a90;
+  --green: #0e9f6e;
+  --blue: #2563eb;
+  --purple: #7c3aed;
+  --amber: #c2741a;
+  --mono: "Cascadia Code", Consolas, "Courier New", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1523;
+    --card: #162032;
+    --border: #2e3b55;
+    --text: #e8edf5;
+    --muted: #93a2b9;
+    --green: #34d399;
+    --blue: #7da6f5;
+    --purple: #b494f0;
+    --amber: #e0a15c;
+  }
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+  padding: 28px 24px 40px;
+}
+.page { max-width: 1100px; margin: 0 auto; }
+.head { margin-bottom: 18px; }
+.head h1 { font-size: 21px; font-weight: 700; letter-spacing: 0.5px; }
+.head p { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.fig {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+}
+.fig svg { display: block; width: 100%; height: auto; }
+.note {
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.9;
+}
+.note b { color: var(--text); font-weight: 600; }
+.note code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="head">
+    <h1>DeepEP Profiling 对外接口架构图</h1>
+    <p>算子接入面一览：声明（一次性）5 项 · 调用（每次 launch）7 个函数 · 框架侧不认识任何算子</p>
+  </div>
+
+  <div class="fig">
+  <svg viewBox="0 0 1000 640" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepEP Profiling 对外接口架构图">
+  <defs>
+    <filter id="shadow" x="-10%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="2" stdDeviation="5" flood-color="#0b1220" flood-opacity="0.07"/>
+    </filter>
+    <marker id="m1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 L7 4 L1 7 Z" fill="var(--muted)"/></marker>
+  </defs>
+  <style>
+  .t{fill:var(--text);font-size:20px;font-weight:700}
+  .sub{fill:var(--muted);font-size:12.5px}
+  .card{fill:var(--card);stroke:var(--border);stroke-width:1.2;filter:url(#shadow)}
+  .card-title{fill:var(--text);font-size:15px;font-weight:700}
+  .card-sub{fill:var(--muted);font-size:11px}
+  .mono{fill:var(--text);font-size:12px;font-family:"Cascadia Code",Consolas,monospace}
+  .desc{fill:var(--muted);font-size:11px}
+  .grp{fill:var(--muted);font-size:10.5px;font-weight:700;letter-spacing:1.5px}
+  .line{stroke:var(--muted);stroke-width:1.4;fill:none}
+  .lbl{fill:var(--muted);font-size:11px}
+  .lane{fill:var(--card);stroke:var(--border);stroke-width:1.2;filter:url(#shadow)}
+  .lane-title{fill:var(--text);font-size:14px;font-weight:700}
+  .flow{fill:var(--muted);font-size:11.5px;font-family:"Cascadia Code",Consolas,monospace}
+  .foot{fill:var(--muted);font-size:11.5px}
+  .legend-dot{stroke:var(--card);stroke-width:1.5}
+  .grp-line{stroke-width:3;stroke-linecap:round}
+  </style>
+
+  <!-- 标题 -->
+  <text x="40" y="30" class="t">DeepEP Profiling 对外接口架构图</text>
+  <text x="40" y="50" class="sub">算子接入面 = 声明（一次性，填表）+ 调用（每次 launch，7 个函数）· 其余全部收在框架内部</text>
+
+  <!-- ==================== 声明卡 ==================== -->
+  <rect x="40" y="72" width="440" height="360" rx="14" class="card"/>
+  <rect x="40" y="72" width="6" height="360" rx="3" fill="var(--green)"/>
+  <text x="64" y="104" class="card-title">声明 · 一次性</text>
+  <text x="64" y="121" class="card-sub">让框架知道你的算子"有哪些阶段"</text>
+  <circle cx="74" cy="140" r="4.5" fill="var(--green)" class="legend-dot"/>
+  <circle cx="74" cy="200" r="4.5" fill="var(--green)" class="legend-dot"/>
+  <circle cx="74" cy="260" r="4.5" fill="var(--green)" class="legend-dot"/>
+  <circle cx="74" cy="320" r="4.5" fill="var(--green)" class="legend-dot"/>
+  <circle cx="74" cy="380" r="4.5" fill="var(--amber)" class="legend-dot"/>
+  <circle cx="396" cy="104" r="3.5" fill="var(--green)" class="legend-dot"/>
+  <text x="404" y="107" class="card-sub">必填</text>
+  <circle cx="436" cy="104" r="3.5" fill="var(--amber)" class="legend-dot"/>
+  <text x="444" y="107" class="card-sub">可选</text>
+
+  <text x="92" y="145" class="mono">enum class ProfileStage</text>
+  <text x="92" y="162" class="desc">列出算子的可打点阶段</text>
+  <text x="92" y="205" class="mono">GetProfileSchema()</text>
+  <text x="92" y="222" class="desc">算子名 · 阶段数 · 显示函数</text>
+  <text x="92" y="265" class="mono">GetProfileRegistration()</text>
+  <text x="92" y="282" class="desc">用 opKey 注册，框架查会话</text>
+  <text x="92" y="325" class="mono">BuildStageLayout() · GetGroupCountCapacity()</text>
+  <text x="92" y="342" class="desc">每阶段容量（单次 1 · 按组 G）</text>
+  <text x="92" y="385" class="mono">GetStageName() · GetPrivateDataJson()</text>
+  <text x="92" y="402" class="desc">显示名 · 载荷转 JSON（有默认）</text>
+
+  <!-- ==================== 调用卡 ==================== -->
+  <rect x="520" y="72" width="440" height="360" rx="14" class="card"/>
+  <rect x="520" y="72" width="6" height="360" rx="3" fill="var(--blue)"/>
+  <text x="544" y="104" class="card-title">调用 · 每次 launch</text>
+  <text x="544" y="121" class="card-sub">业务代码里调，框架提供实现</text>
+
+  <line x1="548" y1="140" x2="551" y2="140" class="grp-line" stroke="var(--blue)"/>
+  <text x="558" y="143" class="grp">HOST · 会话与注入</text>
+  <text x="558" y="168" class="mono">BeginSession / EndSession</text>
+  <text x="558" y="185" class="desc">开关会话，关闭时导出 trace</text>
+  <text x="558" y="210" class="mono">PrepareLaunch(业务参数, enable)</text>
+  <text x="558" y="227" class="desc">注入 buffer + launchId + anchor</text>
+  <text x="558" y="252" class="mono">CompleteLaunch(ctx, rank)</text>
+  <text x="558" y="269" class="desc">launch 提交后收尾</text>
+
+  <line x1="548" y1="300" x2="551" y2="300" class="grp-line" stroke="var(--green)"/>
+  <text x="558" y="303" class="grp">KERNEL · 每打点</text>
+  <text x="558" y="328" class="mono">writer.Init(buffer, enable, …)</text>
+  <text x="558" y="345" class="desc">五道校验 · 定位记录区（1 次）</text>
+  <text x="558" y="370" class="mono">Now()</text>
+  <text x="558" y="387" class="desc">取系统周期，固定开销</text>
+  <text x="558" y="412" class="mono">Record(stage, occ, t0, t1[, payload])</text>
+  <text x="558" y="429" class="desc">写一条打点（可带业务载荷）</text>
+
+  <!-- ==================== 框架侧 ==================== -->
+  <rect x="40" y="474" width="920" height="70" rx="14" class="lane"/>
+  <rect x="40" y="474" width="6" height="70" rx="3" fill="var(--purple)"/>
+  <text x="66" y="500" class="lane-title">框架侧 · deep_ep::profiling（通用实现，不认识任何算子）</text>
+  <text x="66" y="526" class="flow">Registration 注册表 → Session 会话 → Runtime 注入 → Exporter 导出</text>
+
+  <!-- ==================== 连线 ==================== -->
+  <line x1="260" y1="432" x2="260" y2="474" class="line" marker-end="url(#m1)"/>
+  <text x="228" y="458" class="lbl">声明（填表）</text>
+  <line x1="740" y1="432" x2="740" y2="474" class="line" marker-end="url(#m1)"/>
+  <text x="694" y="458" class="lbl">调用（框架提供）</text>
+
+  <!-- ==================== 底部注释 ==================== -->
+  <text x="40" y="610" class="foot">解耦边界：算子只填 1 个文件 + 调 7 个函数；数据流（插桩点 / buffer 通路 / 会话触发）是必要耦合，其余实现全在框架与协议内部</text>
+  </svg>
+  </div>
+
+  <div class="note">
+    <b>必填 4 项：</b><code>enum</code>、<code>GetProfileSchema()</code>、<code>GetProfileRegistration()</code>、<code>BuildStageLayout()</code>；<b>可选 2 项：</b><code>GetStageName()</code> / <code>GetPrivateDataJson()</code>（有默认）。<br>
+    <b>调用 7 个函数：</b>host 侧 <code>BeginSession / EndSession / PrepareLaunch / CompleteLaunch</code>；kernel 侧 <code>Init / Now / Record</code>。<br>
+    <b>流程：</b>先声明（框架知道有哪些阶段）→ 每次 launch 走 host 调用注入 buffer + launchId → kernel 打点写记录 → 框架导出 trace。
+  </div>
+</div>
+</body>
+</html>

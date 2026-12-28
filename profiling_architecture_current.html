@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeepEP Profiling 当前实现 · 接口与调用链</title>
+<style>
+:root {
+  --bg: #f5f7fb;
+  --card: #ffffff;
+  --border: #e2e8f2;
+  --text: #1a2332;
+  --muted: #6b7a90;
+  --green: #0e9f6e;
+  --blue: #2563eb;
+  --purple: #7c3aed;
+  --amber: #c2741a;
+  --mono: "Cascadia Code", Consolas, "Courier New", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1523;
+    --card: #162032;
+    --border: #2e3b55;
+    --text: #e8edf5;
+    --muted: #93a2b9;
+    --green: #34d399;
+    --blue: #7da6f5;
+    --purple: #b494f0;
+    --amber: #e0a15c;
+  }
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+  padding: 28px 24px 40px;
+}
+.page { max-width: 1100px; margin: 0 auto; }
+.head { margin-bottom: 18px; }
+.head h1 { font-size: 21px; font-weight: 700; letter-spacing: 0.5px; }
+.head p { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.fig {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+}
+.fig svg { display: block; width: 100%; height: auto; }
+.note {
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.9;
+}
+.note b { color: var(--text); font-weight: 600; }
+.note code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="head">
+    <h1>DeepEP Profiling 当前实现 · 接口与调用链</h1>
+    <p>readme 分支实际代码：声明（一次性）4 项 · 调用（每次 launch）host 4 + kernel 3 · 六步调用链</p>
+  </div>
+
+  <div class="fig">
+  <svg viewBox="0 0 1000 660" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DeepEP Profiling 当前实现接口与调用链">
+  <defs>
+    <filter id="shadow" x="-10%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="2" stdDeviation="5" flood-color="#0b1220" flood-opacity="0.07"/>
+    </filter>
+    <marker id="m1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 L7 4 L1 7 Z" fill="var(--muted)"/></marker>
+  </defs>
+  <style>
+  .t{fill:var(--text);font-size:20px;font-weight:700}
+  .sub{fill:var(--muted);font-size:12.5px}
+  .card{fill:var(--card);stroke:var(--border);stroke-width:1.2;filter:url(#shadow)}
+  .card-title{fill:var(--text);font-size:15px;font-weight:700}
+  .card-sub{fill:var(--muted);font-size:11px}
+  .mono{fill:var(--text);font-size:11.5px;font-family:"Cascadia Code",Consolas,monospace}
+  .mono-s{fill:var(--text);font-size:10.5px;font-family:"Cascadia Code",Consolas,monospace}
+  .desc{fill:var(--muted);font-size:11px}
+  .grp{fill:var(--muted);font-size:10.5px;font-weight:700;letter-spacing:1.5px}
+  .line{stroke:var(--muted);stroke-width:1.4;fill:none}
+  .step{fill:var(--card-2,#f6f8fc);stroke:var(--border);stroke-width:1.1}
+  .step-name{fill:var(--text);font-size:10.5px;font-family:"Cascadia Code",Consolas,monospace;font-weight:600}
+  .step-desc{fill:var(--muted);font-size:9.5px}
+  .legend-dot{stroke:var(--card);stroke-width:1.5}
+  .foot{fill:var(--muted);font-size:11.5px}
+  </style>
+
+  <!-- 标题 -->
+  <text x="40" y="30" class="t">DeepEP Profiling 当前实现 · 接口与调用链</text>
+  <text x="40" y="50" class="sub">readme 分支实况 · 声明 4 项（一次性）+ 调用 7 个函数（每次 launch）+ 六步调用链 → 导出 trace</text>
+
+  <!-- ==================== 声明（全宽） ==================== -->
+  <rect x="40" y="70" width="920" height="176" rx="14" class="card"/>
+  <rect x="40" y="70" width="6" height="176" rx="3" fill="var(--green)"/>
+  <text x="64" y="98" class="card-title">声明 · 一次性（算子作者填）</text>
+  <text x="64" y="115" class="card-sub">让框架知道你的算子有哪些阶段 —— 全部集中在 adapters/fused_deep_moe_a5/profile_traits.cpp</text>
+
+  <rect x="64" y="128" width="211" height="100" rx="9" fill="var(--card-2,#f6f8fc)" stroke="var(--border)"/>
+  <circle cx="80" cy="146" r="4" fill="var(--green)" class="legend-dot"/>
+  <text x="94" y="149" class="mono-s">enum ProfileStage</text>
+  <text x="80" y="172" class="desc">13 个可打点阶段</text>
+  <text x="80" y="189" class="desc">（业务自定）</text>
+
+  <rect x="289" y="128" width="211" height="100" rx="9" fill="var(--card-2,#f6f8fc)" stroke="var(--border)"/>
+  <circle cx="305" cy="146" r="4" fill="var(--green)" class="legend-dot"/>
+  <text x="319" y="149" class="mono-s">GetProfileSchema()</text>
+  <text x="305" y="172" class="desc">算子名 · 阶段数</text>
+  <text x="305" y="189" class="desc">显示函数指针</text>
+
+  <rect x="514" y="128" width="211" height="100" rx="9" fill="var(--card-2,#f6f8fc)" stroke="var(--border)"/>
+  <circle cx="530" cy="146" r="4" fill="var(--green)" class="legend-dot"/>
+  <text x="544" y="149" class="mono-s">GetProfileRegistration()</text>
+  <text x="530" y="172" class="desc">opKey 注册</text>
+  <text x="530" y="189" class="desc">框架查会话用</text>
+
+  <rect x="739" y="128" width="205" height="100" rx="9" fill="var(--card-2,#f6f8fc)" stroke="var(--border)"/>
+  <circle cx="755" cy="146" r="4" fill="var(--green)" class="legend-dot"/>
+  <text x="769" y="149" class="mono-s">BuildStageLayout()</text>
+  <text x="769" y="163" class="mono-s">· GetGroupCountCapacity()</text>
+  <text x="755" y="186" class="desc">每阶段容量</text>
+  <text x="755" y="203" class="desc">（单次 1 · 按组 G）</text>
+
+  <!-- ==================== 调用（全宽） ==================== -->
+  <rect x="40" y="266" width="920" height="230" rx="14" class="card"/>
+  <rect x="40" y="266" width="6" height="230" rx="3" fill="var(--blue)"/>
+  <text x="64" y="294" class="card-title">调用 · 每次 launch</text>
+  <text x="64" y="311" class="card-sub">业务代码里调，框架提供实现</text>
+
+  <line x1="68" y1="330" x2="71" y2="330" class="line" stroke="var(--blue)"/>
+  <text x="78" y="333" class="grp">HOST · deep_ep.cpp / adapter / runtime</text>
+  <text x="78" y="358" class="mono">begin_profile / end_profile</text>
+  <text x="78" y="375" class="desc">会话开关（Buffer 封装，关时导出）</text>
+  <text x="78" y="398" class="mono">adapter::PrepareLaunch(numExperts, numRanks, enable)</text>
+  <text x="78" y="415" class="desc">组容量 = numExperts/numRanks · 建 13 stage 布局</text>
+  <text x="78" y="438" class="mono">runtime::PrepareLaunch</text>
+  <text x="78" y="455" class="desc">分配 buffer · 写 header · 发 launchId</text>
+  <text x="78" y="478" class="mono">runtime::CompleteLaunch</text>
+  <text x="78" y="495" class="desc">捕获计数 +1（超预期则 dropped++）</text>
+
+  <line x1="532" y1="330" x2="535" y2="330" class="line" stroke="var(--green)"/>
+  <text x="542" y="333" class="grp">KERNEL · 业务算子内</text>
+  <text x="542" y="358" class="mono">profileWriter.Init(profile_buffer, …)</text>
+  <text x="542" y="375" class="desc">五道校验 · 定位记录区（Init 调 1 次）</text>
+  <text x="542" y="398" class="mono">Now()</text>
+  <text x="542" y="415" class="desc">取系统周期 GetSystemCycle()</text>
+  <text x="542" y="438" class="mono">Record(stageId, occ, t0, t1)</text>
+  <text x="542" y="455" class="desc">slot=(stageBase+occ)×108+核号 · 写 128B</text>
+  <text x="542" y="478" class="mono">打点位置</text>
+  <text x="542" y="495" class="desc">Gmm1/DispatchSend/Swiglu/Quant/Combine…</text>
+
+  <!-- ==================== 调用链（六步） ==================== -->
+  <rect x="40" y="516" width="920" height="104" rx="14" class="card"/>
+  <rect x="40" y="516" width="6" height="104" rx="3" fill="var(--purple)"/>
+  <text x="64" y="542" class="card-title">调用链 · 一次 launch 的完整路径</text>
+
+  <rect x="64" y="552" width="120" height="54" rx="8" class="step"/>
+  <text x="124" y="573" class="step-name" text-anchor="middle">begin_profile</text>
+  <text x="124" y="590" class="step-desc" text-anchor="middle">会话开 · 清旧 anchor</text>
+  <line x1="184" y1="579" x2="200" y2="579" class="line" marker-end="url(#m1)"/>
+
+  <rect x="202" y="552" width="120" height="54" rx="8" class="step"/>
+  <text x="262" y="573" class="step-name" text-anchor="middle">anchor 捕获</text>
+  <text x="262" y="590" class="step-desc" text-anchor="middle">ACL 事件取 syscnt</text>
+  <line x1="322" y1="579" x2="338" y2="579" class="line" marker-end="url(#m1)"/>
+
+  <rect x="340" y="552" width="120" height="54" rx="8" class="step"/>
+  <text x="400" y="573" class="step-name" text-anchor="middle">PrepareLaunch</text>
+  <text x="400" y="590" class="step-desc" text-anchor="middle">buffer + launchId</text>
+  <line x1="460" y1="579" x2="476" y2="579" class="line" marker-end="url(#m1)"/>
+
+  <rect x="478" y="552" width="120" height="54" rx="8" class="step"/>
+  <text x="538" y="573" class="step-name" text-anchor="middle">kernel 打点</text>
+  <text x="538" y="590" class="step-desc" text-anchor="middle">Init · Now · Record</text>
+  <line x1="598" y1="579" x2="614" y2="579" class="line" marker-end="url(#m1)"/>
+
+  <rect x="616" y="552" width="120" height="54" rx="8" class="step"/>
+  <text x="676" y="573" class="step-name" text-anchor="middle">CompleteLaunch</text>
+  <text x="676" y="590" class="step-desc" text-anchor="middle">捕获计数 +1</text>
+  <line x1="736" y1="579" x2="752" y2="579" class="line" marker-end="url(#m1)"/>
+
+  <rect x="754" y="552" width="120" height="54" rx="8" class="step"/>
+  <text x="814" y="573" class="step-name" text-anchor="middle">end_profile</text>
+  <text x="814" y="590" class="step-desc" text-anchor="middle">导出 trace_view.json</text>
+
+  <!-- ==================== 底部注释 ==================== -->
+  <text x="40" y="640" class="foot">导出产物：{trace_dir}/rank{rank}/trace_view.json（Chrome Trace 格式，每 launch / 每 stage 一个 X 事件）+ launch_anchor.txt（多 rank 时间对齐）</text>
+  </svg>
+  </div>
+
+  <div class="note">
+    <b>当前实现要点：</b>host 侧由 <code>Buffer</code>（deep_ep.cpp）封装会话，adapter 算组容量与布局，runtime 负责分配 buffer / 发 launchId / 计捕获数；kernel 侧 <code>ProfileWriter</code> 每核一份，Init 校验后按 <code>(stageBase+occ)×108+核号</code> 写 128B 记录；device 侧保持原始周期数，host 统一换算（避免 1000 倍对齐偏移）。<br>
+    <b>时间对齐：</b>单 rank 用 <code>offset-only</code>（beginHostUs − beginDeviceUs）；多 rank 轮询收齐各 rank <code>launch_anchor.txt</code>，取中位数作为共享基准再 rebase。<br>
+    <b>解耦边界：</b>算子只填声明（1 个文件）+ 调 7 个函数；数据流（插桩点 / buffer 通路 / 会话触发）是必要耦合，其余实现全在框架与协议内部。
+  </div>
+</div>
+</body>
+</html>
